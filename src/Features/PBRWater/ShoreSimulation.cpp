@@ -1,4 +1,5 @@
 #include "ShoreSimulation.h"
+#include "PBRWaterInternal.h"
 #include "Profiling.h"
 
 #include "Utils/D3D.h"
@@ -6,40 +7,10 @@
 #include <algorithm>
 #include <cmath>
 
-namespace
-{
-	std::unique_ptr<Texture2D> CreateStateTexture(DXGI_FORMAT format, const char* name, uint32_t size = ShoreSimulation::GridSize)
-	{
-		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = size;
-		desc.Height = size;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = format;
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-		auto texture = std::make_unique<Texture2D>(desc, name);
-		texture->CreateSRV(srvDesc);
-		texture->CreateUAV(uavDesc);
-		return texture;
-	}
-}
-
 void ShoreSimulation::SetupResources()
 {
-	wet[0] = CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SwashWet0");
-	wet[1] = CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SwashWet1");
+	wet[0] = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SwashWet0", GridSize, GridSize);
+	wet[1] = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SwashWet1", GridSize, GridSize);
 	CreateFoamResources();
 	simCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SimCB>(), "PBRWater::SwashCB");
 	SetupTileResources();
@@ -50,11 +21,11 @@ void ShoreSimulation::SetupResources()
 void ShoreSimulation::CreateFoamResources()
 {
 	CreateFoamPair();
-	stage = CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SwashStage", foamGridSize);
-	prep = CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SwashPrep", foamGridSize);
-	surf = CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::Surf", foamGridSize);
-	surfMoved = CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SurfMoved", foamGridSize);
-	spraySource = CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SpraySource", foamGridSize);
+	stage = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SwashStage", foamGridSize, foamGridSize);
+	prep = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SwashPrep", foamGridSize, foamGridSize);
+	surf = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::Surf", foamGridSize, foamGridSize);
+	surfMoved = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, "PBRWater::SurfMoved", foamGridSize, foamGridSize);
+	spraySource = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, "PBRWater::SpraySource", foamGridSize, foamGridSize);
 }
 
 void ShoreSimulation::CreateFoamPair()
@@ -137,25 +108,7 @@ void ShoreSimulation::SetupTileResources()
 {
 	auto device = globals::d3d::device;
 
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = MaxTileCount;
-	desc.Height = MaxTileCount;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R32_UINT;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-	busyTiles = std::make_unique<Texture2D>(desc, "PBRWater::SwashBusyTiles");
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-	busyTiles->CreateSRV(srvDesc);
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	uavDesc.Format = desc.Format;
-	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-	busyTiles->CreateUAV(uavDesc);
+	busyTiles = PBRWaterDetail::CreateStateTexture(DXGI_FORMAT_R32_UINT, "PBRWater::SwashBusyTiles", MaxTileCount, MaxTileCount);
 
 	D3D11_BUFFER_DESC listDesc{};
 	listDesc.ByteWidth = MaxTileCount * MaxTileCount * sizeof(uint32_t);
@@ -319,13 +272,7 @@ void ShoreSimulation::Update(float cameraX, float cameraY, float dt, const Setti
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->Dispatch(GridSize / 8, GridSize / 8, 1);
 
-	ID3D11ShaderResourceView* nullSrv = nullptr;
-	ID3D11UnorderedAccessView* nullUav = nullptr;
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetShaderResources(0, 1, &nullSrv);
-	context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
+	PBRWaterDetail::ClearComputeStage(context, 1, 1);
 
 	current = next;
 	originTexelX = newOriginX;
@@ -402,14 +349,11 @@ void ShoreSimulation::UpdateFoam(float cameraX, float cameraY, float dt)
 		context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 	}
 
-	// The surf simulation: explicit steps within the shallow water's stability limit, each moving the face velocities
-	// under the old depths and then the depths with the new velocities, in one pass (SwashStepCS). Stable to a Courant
-	// number of about 0.7 in two dimensions: uprushes of up to 9 m/s across 17 cm cells stay under 0.35 at 4 ms (34 cm
-	// cells at 8 ms), and no face moves water more than a quarter of a cell, which keeps every depth positive. The
-	// frame's first step takes the grid's scroll; a fresh grid starts with the water at rest. A step reads one of
-	// `surf` and `surfMoved` and writes the other; the first (over the whole grid) is copied back into `surf`, so cells
-	// the later steps' tiles leave out are this frame's in both, and the frame ends in `surf` (swapped in when the last
-	// step wrote `surfMoved`).
+	// The surf simulation (SwashStepCS): explicit shallow-water steps, each moving the face velocities under the old
+	// depths and then the depths with the new velocities. Stable to a Courant number of about 0.7 in 2D: 9 m/s uprushes
+	// over 17 cm cells stay under 0.35 at 4 ms, and no face moves more than a quarter of a cell, so every depth stays
+	// positive. A step reads one of `surf` and `surfMoved` and writes the other; the first (whole grid, taking the
+	// scroll) is copied back into `surf` so cells the later steps' tiles skip are current in both.
 	{
 		PBRWaterProfiling::Scope pass("PBRWater::SwashStep");
 		// The stability limit grows with the cell (the Courant number is speed x step / cell): 4 ms at 17 cm, 8 ms at 34.
@@ -476,11 +420,7 @@ void ShoreSimulation::UpdateFoam(float cameraX, float cameraY, float dt)
 		foamShiftY = std::clamp(cb.shiftY, -2047, 2047);
 	}
 
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetShaderResources(0, 3, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
+	PBRWaterDetail::ClearComputeStage(context, 3, 3);
 
 	foamOriginX = newOriginX;
 	foamOriginY = newOriginY;

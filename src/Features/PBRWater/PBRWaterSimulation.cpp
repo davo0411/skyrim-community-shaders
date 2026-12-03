@@ -99,10 +99,9 @@ PBRWater::ShoreTextures PBRWater::UploadShoreField(std::shared_ptr<const PBRWate
 		return result;
 
 	const size_t count = static_cast<size_t>(field->width) * field->height;
-	// Full precision for the travel times and distances: they become the waves' phase (omega tau, tens of radians) and the
-	// nearest point of the coast, where half floats would step them visibly. The slownesses (0.05-1 s/m) and the rest
-	// are fine as halves. Packed by the worker that built the field (ShoreField::PackForGpu): a field from elsewhere is
-	// packed here.
+	// Travel times and distances stay full precision: they become the waves' phase (tens of radians) and the nearest coast
+	// point, where half floats would step visibly; the rest are halves. A field not packed by its worker
+	// (ShoreField::PackForGpu) is packed here.
 	std::shared_ptr<PBRWaterModel::ShoreField> packed;
 	const PBRWaterModel::ShoreField* source = field.get();
 	if (field->gpuTimes.size() != count * 4 || field->gpuRays.size() != count * 4 || field->gpuRoom.size() != count * 2) {

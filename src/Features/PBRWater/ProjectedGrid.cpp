@@ -1,4 +1,5 @@
 #include "ProjectedGrid.h"
+#include "PBRWaterInternal.h"
 #include "WaterEnvironment.h"
 
 #include "Utils/D3D.h"
@@ -50,30 +51,6 @@ namespace
 		DirectX::XMStoreFloat4x4(&result, inverse);
 		std::memcpy(out, &result, sizeof(result));
 		return true;
-	}
-
-	std::unique_ptr<Buffer> CreateStructured(UINT stride, UINT count, bool srv, const char* name)
-	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = stride * count;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (srv ? D3D11_BIND_SHADER_RESOURCE : 0u);
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = stride;
-		auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
-		if (srv) {
-			D3D11_SHADER_RESOURCE_VIEW_DESC s{};
-			s.Format = DXGI_FORMAT_UNKNOWN;
-			s.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			s.Buffer.NumElements = count;
-			buffer->CreateSRV(s);
-		}
-		D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
-		u.Format = DXGI_FORMAT_UNKNOWN;
-		u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		u.Buffer.NumElements = count;
-		buffer->CreateUAV(u);
-		return buffer;
 	}
 
 	bool CreateRaw(UINT bytes, UINT misc, const char* name, winrt::com_ptr<ID3D11Buffer>& buffer, winrt::com_ptr<ID3D11UnorderedAccessView>& uav, UINT bind = 0)
@@ -135,23 +112,12 @@ void ProjectedGrid::CompileShaders()
 
 void ProjectedGrid::CreateBuffers()
 {
-	D3D11_BUFFER_DESC levelsDesc{};
-	levelsDesc.ByteWidth = sizeof(GpuLevel) * MaxLevels;
-	levelsDesc.Usage = D3D11_USAGE_DEFAULT;
-	levelsDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	levelsDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	levelsDesc.StructureByteStride = sizeof(GpuLevel);
-	levelsBuffer = std::make_unique<Buffer>(levelsDesc, nullptr, "PBRWater::ProjectedGridLevels");
-	D3D11_SHADER_RESOURCE_VIEW_DESC levelsView{};
-	levelsView.Format = DXGI_FORMAT_UNKNOWN;
-	levelsView.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-	levelsView.Buffer.NumElements = MaxLevels;
-	levelsBuffer->CreateSRV(levelsView);
+	levelsBuffer = PBRWaterDetail::CreateStructuredBuffer(sizeof(GpuLevel), MaxLevels, "PBRWater::ProjectedGridLevels", true, false);
 
-	vertices = CreateStructured(VertexStride, MaxVertices, true, "PBRWater::ProjectedGridVertices");
-	flags = CreateStructured(sizeof(uint32_t), MaxVertices, false, "PBRWater::ProjectedGridFlags");
-	patches = CreateStructured(sizeof(uint32_t), MaxPatches, false, "PBRWater::ProjectedGridPatches");
-	patchVertices = CreateStructured(VertexStride, MaxPatchVertices, true, "PBRWater::ProjectedGridPatchVertices");
+	vertices = PBRWaterDetail::CreateStructuredBuffer(VertexStride, MaxVertices, "PBRWater::ProjectedGridVertices", true, true);
+	flags = PBRWaterDetail::CreateStructuredBuffer(sizeof(uint32_t), MaxVertices, "PBRWater::ProjectedGridFlags", false, true);
+	patches = PBRWaterDetail::CreateStructuredBuffer(sizeof(uint32_t), MaxPatches, "PBRWater::ProjectedGridPatches", false, true);
+	patchVertices = PBRWaterDetail::CreateStructuredBuffer(VertexStride, MaxPatchVertices, "PBRWater::ProjectedGridPatchVertices", true, true);
 	bool ok = CreateRaw(MaxLevels * 4, 0, "PBRWater::ProjectedGridCounters", counters, countersUAV);
 	ok = ok && CreateRaw(ArgsBytes, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "PBRWater::ProjectedGridArgs", args, argsUAV);
 	// The cells' index buffer, six indices a cell (FlagCS): the vertex shader runs about twice per vertex, not six times.
@@ -513,14 +479,9 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 		context->DispatchIndirect(args.get(), MaxLevels * 16 + slot * 12);
 	}
 
-	ID3D11UnorderedAccessView* nullUavs[5] = {};
-	context->CSSetUnorderedAccessViews(0, 5, nullUavs, nullptr);
+	PBRWaterDetail::ClearComputeStage(context, 1, 5);
 	ID3D11ShaderResourceView* nullSrv = nullptr;
-	context->CSSetShaderResources(0, 1, &nullSrv);
 	context->CSSetShaderResources(SeaLevelsSlot, 1, &nullSrv);
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
 	builtFrame = frame;
 }
 

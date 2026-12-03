@@ -1,4 +1,5 @@
 #include "RippleSimulation.h"
+#include "PBRWaterInternal.h"
 #include "Profiling.h"
 
 #include "Utils/D3D.h"
@@ -22,33 +23,10 @@ namespace
 
 void RippleSimulation::SetupResources()
 {
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = GridSize;
-	desc.Height = GridSize;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	uavDesc.Format = desc.Format;
-	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
-	for (uint32_t i = 0; i < 2; ++i) {
-		state[i] = std::make_unique<Texture2D>(desc, i == 0 ? "PBRWater::RippleState0" : "PBRWater::RippleState1");
-		state[i]->CreateSRV(srvDesc);
-		state[i]->CreateUAV(uavDesc);
-	}
-	previousFrame = std::make_unique<Texture2D>(desc, "PBRWater::RipplePreviousFrame");
-	previousFrame->CreateSRV(srvDesc);
-	previousFrame->CreateUAV(uavDesc);
+	constexpr DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	state[0] = PBRWaterDetail::CreateStateTexture(format, "PBRWater::RippleState0", GridSize, GridSize);
+	state[1] = PBRWaterDetail::CreateStateTexture(format, "PBRWater::RippleState1", GridSize, GridSize);
+	previousFrame = PBRWaterDetail::CreateStateTexture(format, "PBRWater::RipplePreviousFrame", GridSize, GridSize);
 
 	sourceBuffer = std::make_unique<StructuredBuffer>(StructuredBufferDesc<GpuSource>(MaxSources, true), MaxSources, "PBRWater::RippleSources");
 	sourceBuffer->CreateSRV();
@@ -158,10 +136,9 @@ void RippleSimulation::Update(float cameraX, float cameraY, float dt, const Sett
 	}
 	sourceBuffer->Update(gpuSources.data(), sizeof(gpuSources));
 
-	// Fixed time step for a stable explicit integrator. The wave speed is physical rather than tuned: the
-	// gravity-capillary phase speed c^2 = g / k + sigma k / rho at the shortest wavelength the grid holds
-	// (Crest: deep-water g / k at 2 texel widths, here with the capillary term), clamped by the Courant number
-	// C^2 = (c dt / dx)^2, which must stay <= 0.5 in 2D.
+	// Fixed time step for a stable explicit integrator. The wave speed is the gravity-capillary phase speed
+	// c^2 = g / k + sigma k / rho at the shortest wavelength the grid holds (Crest: 2 texel widths), clamped by the
+	// Courant number C^2 = (c dt / dx)^2 <= 0.5 in 2D.
 	const float texelMetres = texelSize / static_cast<float>(PBRWaterModel::UnitsPerMetre);
 	const float wavenumber = TwoPi / (WavelengthTexels * texelMetres);
 	const float speed2 = GravityMetres / wavenumber + SurfaceTension * wavenumber / WaterDensity;
@@ -236,13 +213,7 @@ void RippleSimulation::Step(int32_t shiftX, int32_t shiftY, uint32_t numSources,
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->Dispatch(GridSize / 8, GridSize / 8, 1);
 
-	ID3D11ShaderResourceView* nullSrvs[3] = {};
-	ID3D11UnorderedAccessView* nullUav = nullptr;
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetShaderResources(0, 3, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
+	PBRWaterDetail::ClearComputeStage(context, 3, 1);
 
 	current = next;
 }
