@@ -1,23 +1,19 @@
 // PBR Water - sea spray, pass 1: where the waves throw water into the air this frame.
 //
 // Two grids, one dispatch each:
-//   SPRAY_SHORE  the surf's foam grid (17 cm texels, ShoreFoamCS), where the breakers' spray has already been laid out
-//                at the surface drawn over each texel (SpraySource): it is thrown from exactly where the breaker is, a
-//                line a metre or two wide that a coarser grid sampled at random points scattered into dots. Sources:
-//                  plunge  the splash-up of a plunging breaker: the aerated water where the jet has landed, before the
-//                          bore forms. It rises at about the jet's speed, which is the crest's, sqrt(g H) (Peregrine 1983):
-//                          its speed grows with the square root of the wave's height;
+//   SPRAY_SHORE  the surf's foam grid (17 cm texels, ShoreFoamCS), with the breakers' spray laid out at the surface drawn
+//                over each texel (SpraySource), so it is thrown from exactly where the breaker is. Sources:
+//                  plunge  the splash-up of a plunging breaker, rising at the crest's speed sqrt(g H) (Peregrine 1983);
 //                  roller  the churning roller on a bore's front;
 //                  surf    the white water the surf simulation runs up the beach.
-//   (default)    a camera-centred grid over the open sea, one thread per cell at a random point in it each frame, the waves
-//                evaluated as the water draws them. Whitecaps are areas, not lines, so a coarse grid serves:
-//                  whitecap   crests where the surface folds over itself: the Jacobian of the horizontal displacement below
-//                             the foam's bias (the sea's own foam is made the same way, OceanAssembleCS);
+//   (default)    a camera-centred grid over the open sea, one thread per cell at a random point in it each frame:
+//                  whitecap   crests where the Jacobian of the horizontal displacement falls below the foam's bias (as in
+//                             OceanAssembleCS);
 //                  spindrift  the spray a gale tears off them: from about 9 m/s of wind (Monahan, Spiel & Davidson 1986),
 //                             full at 17 m/s.
-// Each emitter makes rate x area x dt x strength particles at a point, a whole number drawn at random, and writes them
-// into the pool's ring at the slots it reserves; a frame that asks for more than its budget drops the rest. Thrown water
-// keeps the speed of the wave that threw it along the wave's travel (Launch.z), so the spray rides the breaker.
+// Each emitter makes rate x area x dt x strength particles at a point (a whole number, drawn at random) in the pool's
+// ring at the slots it reserves; a frame past its budget drops the rest. Thrown water keeps the wave's speed along its
+// travel (Launch.z), so the spray rides the breaker.
 
 #include "PBRWater/PBRWater.hlsli"
 #include "PBRWater/Spray.hlsli"
@@ -34,13 +30,13 @@ cbuffer SprayEmitCB : register(b0)
 StructuredBuffer<PBRWaterSpray::Emitter> Emitters : register(t0);
 #if defined(SPRAY_SHORE)
 Texture2D<float4> SpraySource : register(t1);  // ShoreFoamCS: x splash-up, y roller, z surface (units above the still water), w crest (m)
-Texture2D<float4> Stage : register(t2);        // ShoreFoamCS: yz the waves' direction of travel
-Texture2D<float4> Prep : register(t3);         // ShoreFoamCS: x the bed (m above the still water)
+Texture2D<float4> Stage : register(t2);        // ShoreFoamCS: yz travel direction
+Texture2D<float4> Prep : register(t3);         // ShoreFoamCS: x bed (m)
 #endif
 RWStructuredBuffer<PBRWaterSpray::Particle> Particles : register(u0);
 RWByteAddressBuffer Counters : register(u1);  // [0] ring head, [1] particles made this frame
 
-/// m from the camera beyond which the puffs grow fewer and larger (Emit).
+/// m from the camera beyond which the puffs grow fewer (Emit).
 static const float LodDistance = 25.0;
 
 /// Where and how the water is thrown from one point.
@@ -75,10 +71,8 @@ void Emit(float sources[5], Launch l, inout uint seed)
 			continue;
 		float strength = saturate((sources[kind] - em.Source.z) / max(em.Source.w - em.Source.z, 1e-3));
 		float distanceFade = 1.0 - smoothstep(0.7 * em.Size.w, em.Size.w, l.distance);
-		// Level of detail: past LodDistance the spray thins out to (LodDistance / d)^2 as many particles at their own
-		// size, so distant spray stays a faint haze rather than growing into large puffs.
+		// Past LodDistance the spray thins to (LodDistance / d)^2 as many particles at their own size.
 		float lod = max(l.distance / (LodDistance * PBRWater::UnitsPerMetre), 1.0);
-		float sizeScale = 1.0;
 		float expected = em.Source.y * l.area * dt * strength * distanceFade / (lod * lod);
 		if (expected <= 0.0)
 			continue;
@@ -104,7 +98,7 @@ void Emit(float sources[5], Launch l, inout uint seed)
 			p.position = l.surface + float3(spread, 0.0) + l.up * em.Angles.w;
 			p.age = 0.0;
 			p.life = max(em.Life.x * (1.0 + em.Life.y * PBRWaterSpray::RandomSigned(seed)), 0.05);
-			p.radius = max(em.Size.x * sizeScale * (1.0 + em.Size.y * PBRWaterSpray::RandomSigned(seed)), 0.1);
+			p.radius = max(em.Size.x * (1.0 + em.Size.y * PBRWaterSpray::RandomSigned(seed)), 0.1);
 			p.rotation = PBRWaterSpray::Random(seed) * Math::TAU;
 			p.rotationSpeed = em.Motion.z * (1.0 + em.Motion.w * PBRWaterSpray::RandomSigned(seed)) * (PBRWaterSpray::Random(seed) < 0.5 ? -1.0 : 1.0);
 			p.packed = (e & 0xFu) | (PBRWaterSpray::Hash(seed) << 12u);
@@ -115,6 +109,14 @@ void Emit(float sources[5], Launch l, inout uint seed)
 			Particles[(head + first + i) % poolSize] = p;
 		}
 	}
+}
+
+/// Sets what every emitter point shares: the floor below the surface, the area of a cell in m^2, and the spread.
+void SetCellExtent(inout Launch l, float level)
+{
+	l.floorZ = min(l.surface.z, level) - 0.1 * PBRWater::UnitsPerMetre;
+	l.area = Grid.z * Grid.z * PBRWater::MetresPerUnit * PBRWater::MetresPerUnit;
+	l.spread = Grid.z;
 }
 
 /// The still water level of the exterior cell over `absXY` (absolute z), < -1e8 where there is none.
@@ -134,7 +136,7 @@ float CellWaterLevel(float2 absXY)
 		return;
 	int3 c = int3(id.xy, 0);
 	float4 source = SpraySource.Load(c);
-	// The surf simulation's white water (SwashOutCS: z its depth (units), w its foam).
+	// The surf simulation's white water (SwashOutCS: z depth (units), w foam).
 	float4 sheet = PBRWater::SurfLoad(c.xy);
 	float surf = sheet.w * saturate(sheet.z * PBRWater::MetresPerUnit / 0.2);
 	if (source.x + source.y < 1e-3 && surf < 1e-3)
@@ -152,17 +154,15 @@ float CellWaterLevel(float2 absXY)
 	float sources[5] = { source.x * saturate(crestMetres / 1.5), source.y * saturate(crestMetres / 1.0), surf, 0.0, 0.0 };
 
 	Launch l;
-	// On the surf's sheet the surface is the simulation's (SwashOutCS y); elsewhere the train's.
+	// On the surf's sheet the surface is the simulation's (SwashOutCS y).
 	float surfaceHeight = source.x + source.y >= 1e-3 ? source.z : sheet.y;
 	l.surface = float3(absXY, level + surfaceHeight);
-	l.floorZ = min(l.surface.z, level) - 0.1 * PBRWater::UnitsPerMetre;
+	SetCellExtent(l, level);
 	l.up = float3(0.0, 0.0, 1.0);
 	l.travel = Stage.Load(c).yz;
-	// The breakers' speed: shallow water, the depth under the crest.
+	// Shallow-water speed under the crest.
 	l.celerity = sqrt(PBRWater::GravityMetres * (depthMetres + crestMetres)) * PBRWater::UnitsPerMetre;
 	l.speedScale = sqrt(max(crestMetres, 0.05));
-	l.area = Grid.z * Grid.z * PBRWater::MetresPerUnit * PBRWater::MetresPerUnit;
-	l.spread = Grid.z;
 	l.distance = length(l.surface - FrameBuffer::CameraPosAdjust.xyz);
 	Emit(sources, l, seed);
 }
@@ -210,8 +210,7 @@ float SeaJacobian(float3 positionWS, PBRWater::WaveContext ctx)
 	if (fade <= 0.0)
 		return;
 	PBRWater::WaveContext ctx = PBRWater::BuildWaveContext(positionWS, fade, false);
-	// Only the open sea's crests: the shore's breakers throw their spray from the surf's grid, and on rivers the sea's
-	// pattern is carried along the current (not sampled here).
+	// Open-sea crests only: the shore's breakers spray from the surf's grid.
 	if (ctx.elevation >= 0.0 || ctx.train >= 1.0)
 		return;
 	float bias = PBRWater::Foam1.x;
@@ -223,14 +222,12 @@ float SeaJacobian(float3 positionWS, PBRWater::WaveContext ctx)
 	PBRWater::WaveResult w = PBRWater::EvaluateWaves(positionWS, ctx, Grid.z, false);
 	Launch l;
 	l.surface = float3(absXY, level) + w.displacement;
-	l.floorZ = min(l.surface.z, level) - 0.1 * PBRWater::UnitsPerMetre;
+	SetCellExtent(l, level);
 	l.up = normalize(lerp(float3(0.0, 0.0, 1.0), w.normal, 0.5));
 	l.travel = PBRWater::Params1.xy;
-	// The open sea's speed: the deep-water phase speed of its peak.
+	// Deep-water phase speed of the peak.
 	l.celerity = PBRWater::Gravity() / max(ctx.peakOmega, 0.1);
 	l.speedScale = 1.0;
-	l.area = Grid.z * Grid.z * PBRWater::MetresPerUnit * PBRWater::MetresPerUnit;
-	l.spread = Grid.z;
 	l.distance = length(positionWS);
 	Emit(sources, l, seed);
 }

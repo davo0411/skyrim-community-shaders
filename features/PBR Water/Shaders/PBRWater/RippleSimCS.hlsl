@@ -2,21 +2,18 @@
 //
 // A camera-centred heightfield integrated with the 2D wave equation (explicit leapfrog):
 //     h(t+1) = 2 h(t) - h(t-1) + C^2 * laplacian(h(t)) + nu * (laplacian(h(t)) - laplacian(h(t-1)))
-// with C = c dt / dx (stable for C^2 <= 0.5). The nu term is a viscous (Kelvin-Voigt) damping that grows with k^2: it
-// leaves the visible ripples alone and removes the grid-scale checkerboard a leapfrog scheme never dissipates. Bodies
-// in the water (actor limbs, loose Havok objects) hold the surface down under their footprint, which makes bow waves,
-// wakes and rings.
+// with C = c dt / dx (stable for C^2 <= 0.5). The nu term is a Kelvin-Voigt viscous damping growing with k^2: it removes
+// the grid-scale checkerboard a leapfrog scheme never dissipates. Bodies in the water hold the surface down under their
+// footprint (bow waves, wakes, rings).
 //
-// The grid lives in the water's rest (Lagrangian) coordinates, so the rings ride the waves with the water. It scrolls
-// with the camera in whole texels; `Shift` re-addresses the previous state so the simulation stays fixed in the world.
+// The grid lives in the water's rest (Lagrangian) coordinates and scrolls with the camera in whole texels; `Shift`
+// re-addresses the previous state.
 //
-// Ported from Crest 4 (wave-harmonic/crest, MIT) UpdateDynWaves.compute: - Terrain awareness: the water depth per texel
-// is the cell's still water level (CellLevels) minus the terrain height
-//    (t82). Dry texels hold 0 and shallow water damps the waves (depthMul).
-// - Non-finite results are zeroed, so one bad value can never spread through the grid.
+// Ported from Crest 4 (wave-harmonic/crest, MIT) UpdateDynWaves.compute. Water depth per texel is the cell's still water
+// level (CellLevels) minus the terrain height (t82); dry texels hold 0 and shallow water damps the waves.
 //
-// A channel carries silt: feet dragging over the bed in shallow water kick up a cloud that spreads slowly and settles
-// out over tens of seconds. The water shaders add it to the turbidity near the bottom.
+// The w channel carries silt kicked up by feet on the bed; it spreads slowly and settles, and the water shaders add it
+// to the turbidity near the bottom.
 //
 // Output: x height, y previous height, w silt.
 
@@ -78,9 +75,8 @@ float WaterDepth(float2 absXY)
 	if (any(cell < 0) || any(cell >= 5))
 		return 1e6;
 	int index = cell.x + 5 * cell.y;
-	// A cell without cell water can still hold placed water (rivers and streams are often separate meshes): unknown, so
-	// deep. The level is never taken below the water at the eye (entry 12, the eye's own cell), so placed water above a
-	// cell's own level keeps its ripples.
+	// A cell without cell water may still hold placed water (rivers, streams): unknown, so deep. The level is never below
+	// the water at the eye (entry 12, the eye's own cell).
 	float level = CellLevels[index >> 2][index & 3];
 	float eyeLevel = CellLevels[3].x;
 	if (level < -1e8 && eyeLevel < -1e8)
@@ -111,7 +107,7 @@ float WaterDepth(float2 absXY)
 	int2 p = int2(id.xy) + Shift;
 	float2 absXY = (float2(OriginTexel) + float2(id.xy) + 0.5) * TexelSize;
 
-	// Dry texels (the bed above the still water) hold nothing: waves reflect off the shore instead of running under it.
+	// Dry texels hold nothing: waves reflect off the shore.
 	float depth = WaterDepth(absXY);
 	if (depth <= 0.0) {
 		CurrentState[id.xy] = 0.0;
@@ -128,8 +124,7 @@ float WaterDepth(float2 absXY)
 	float hNext = (2.0 * h - hPrev + WaveSpeed2 * lap + Viscosity * (lap - lapPrev)) * Damping;
 	float silt = (centre.w + SiltDiffusion * (neighbours.w * 0.25 - centre.w)) * SiltDecay;
 
-	// Shallow water damps waves (Crest UpdateDynWaves): water deeper than half a wavelength is deep water and
-	// leaves them alone, shallower ramps the damping up. The shortest wave the grid holds is two texels long.
+	// Shallow water damps waves (Crest): deeper than half a wavelength leaves them alone. The shortest wave is two texels.
 	float wavelength = 2.0 * TexelSize;
 	hNext *= 1.0 - (1.0 - saturate(2.0 * depth / wavelength)) * StepTime * 2.0;
 
@@ -145,22 +140,19 @@ float WaterDepth(float2 absXY)
 		float r2 = dot(d, d) / max(s.Radius * s.Radius, 1e-3);
 		if (r2 > 9.0)
 			continue;
-		// Constraint: a moving body pushes the surface down to its depression, it never pulls it up.
-		// Depth scales with the body's speed (CPU side), so a resting body excites nothing; silt-only
-		// sources (feet on the bed) leave the surface alone.
+		// A moving body pushes the surface down to its depression, never up; silt-only sources leave the surface alone.
 		if (s.Depth > 0.0)
 			hNext = lerp(hNext, min(hNext, -s.Depth), exp(-2.0 * r2));
-		// Silt billows out a little wider than the foot itself.
 		silt += s.Silt * exp(-r2);
 	}
 
-	// A non-finite value (Crest clears these too) would spread through the whole grid, so it is zeroed together with
-	// the level it came from. This comes before the clamps: min / max return the non-NaN operand and would hide it.
+	// Zero non-finite values (with the level they came from) before the clamps: min / max return the non-NaN operand and
+	// would hide them.
 	if (!IsFinite(hNext) || !IsFinite(h) || !IsFinite(silt)) {
 		CurrentState[id.xy] = 0.0;
 		return;
 	}
-	// Hard bound: a bad source can never feed back into a runaway.
+	// Hard bound against runaway feedback.
 	hNext = clamp(hNext, -2.0, 2.0);
 	silt = clamp(silt, 0.0, 4.0);
 	CurrentState[id.xy] = float4(hNext, h, 0.0, silt);
