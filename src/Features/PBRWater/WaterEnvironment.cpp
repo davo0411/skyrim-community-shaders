@@ -224,10 +224,6 @@ void WaterEnvironment::Rebuild(const RE::TESWorldSpace* worldSpace)
 	});
 }
 
-// ============================================================================
-// Shore field
-// ============================================================================
-
 void WaterEnvironment::InvalidateShore()
 {
 	shoreCancel.store(true, std::memory_order_release);

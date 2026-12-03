@@ -17,7 +17,7 @@ namespace
 	constexpr float WaterDensity = 1000.0f;     // kg/m^3
 	constexpr float MaxCourantSquared = 0.45f;  // the leapfrog scheme is stable up to 0.5 in 2D; the viscous term needs the margin
 	constexpr float WavelengthTexels = 2.0f;    // the shortest wave the grid can hold (Crest: 2 * texel width)
-	constexpr float TwoPi = 6.28318530718f;
+	constexpr float TwoPi = static_cast<float>(PBRWaterModel::TwoPi);
 }
 
 void RippleSimulation::SetupResources()

@@ -684,7 +684,7 @@ bool PBRWater::DrawDistantHalfRate(uint32_t slot, DeferredDrawCB data)
 	data.viewport = { half.Width, half.Height, 0.0f, 0.0f };
 	data.mode[0] = list;
 	data.mode[1] = DeferredHalf;
-	// A fixed sample: rotating it each frame moved every pixel's value (a 1-in-4 point sample of glints and foam, reweighted
+	// A fixed sample: rotating it each frame would move every pixel's value (a 1-in-4 point sample of glints and foam, reweighted
 	// by DeferredFar.hlsl) on a 4-frame cycle, which the temporal filter cannot hide.
 	data.mode[2] = 0;
 	deferredCB->Update(data);
