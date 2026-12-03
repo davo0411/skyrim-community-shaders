@@ -2,10 +2,17 @@
 
 #include "Features/PBRWater.h"
 #include "ShaderCache.h"
+#include "State.h"
 
 /// What the PBR Water sources share that is no part of the feature's interface.
 namespace PBRWaterDetail
 {
+	/// The main camera's view of the world: not a reflection, cubemap or map render.
+	inline bool IsMainView(const State* state)
+	{
+		return state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	}
+
 	constexpr float UnitsPerMetre = static_cast<float>(PBRWaterModel::UnitsPerMetre);
 	constexpr float CellSize = static_cast<float>(PBRWaterModel::CellSize);
 	constexpr float InteriorFetchMetres = 50.0f;

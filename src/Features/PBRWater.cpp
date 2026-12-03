@@ -2158,7 +2158,7 @@ void PBRWater::BSShaderAccumulator_RenderEffects::thunk(RE::BSShaderAccumulator*
 {
 	// The main view's world pass only: not the reflections, the cubemaps or the first person view.
 	const auto* state = globals::state;
-	if (state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
+	if (PBRWaterDetail::IsMainView(state))
 		globals::features::pbrWater.DrawSpray();
 	func(accumulator, renderFlags);
 }

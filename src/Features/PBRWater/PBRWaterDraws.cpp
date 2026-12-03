@@ -29,12 +29,6 @@ namespace
 	/// The longest a river lattice's edge stands on screen, in grid cells (Grid Cell Size). Mirrors Water.hlsl RiverLatticePixels.
 	constexpr float RiverLatticeCells = 3.0f;
 
-	/// The main camera's view of the world: not a reflection, cubemap or map render.
-	bool IsMainView(const State* state)
-	{
-		return state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
-	}
-
 	/// Other views' water (CheapOffscreenWater): no shore waves, surf, foam, sediment, subsurface, point lights, ripples or
 	/// wave shadows. They see it small or blurred.
 	void CheapOffscreenGates(PBRWater::GpuData& d)
