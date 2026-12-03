@@ -180,7 +180,7 @@ void PBRWater::DrawRecordedStencil()
 		const float zero[4] = {};
 		context->ClearRenderTargetView(deferredTags->rtv.get(), zero);
 	}
-	deferredMeshes.push_back(DeferredMesh{ cachedDrawStart });
+	deferredMeshes.push_back(cachedDrawStart);
 
 	auto& batch = deferredBatch;
 	if (!batch.recording) {
@@ -453,7 +453,7 @@ bool PBRWater::DrawDeferredSurface()
 		DeferredFallback("the stencil pass recorded no mesh this frame");
 		return false;
 	}
-	const auto mesh = std::find_if(deferredMeshes.begin(), deferredMeshes.end(), [&](const DeferredMesh& m) { return m.startIndex == cachedDrawStart; });
+	const auto mesh = std::find(deferredMeshes.begin(), deferredMeshes.end(), cachedDrawStart);
 	if (mesh == deferredMeshes.end()) {
 		DeferredFallback("the stencil pass did not record this mesh");
 		return false;

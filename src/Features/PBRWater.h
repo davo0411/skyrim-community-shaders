@@ -480,11 +480,6 @@ private:
 		float4 unused[2]{};
 		uint32_t mode[4] = {};  ///< x the tile list drawn, y DeferredFull or DeferredHalf, z the half-rate pass's sample rotation
 	};
-	/// A grid the stencil pass recorded this frame.
-	struct DeferredMesh
-	{
-		uint32_t startIndex = 0;  ///< its key (GridMeshStart - its slot)
-	};
 	// The stencil pass's record (Deferred.hlsli): SV_Target2-5 there, t38-t41 of the surface.
 	std::unique_ptr<Texture2D> deferredTags;              ///< R32_UINT: tag, vertex alpha, 16 bits of the depth
 	std::unique_ptr<Texture2D> deferredWaves;             ///< R16G16B16A16_FLOAT: the waves' displacement, the waves without the surf
@@ -496,7 +491,7 @@ private:
 	winrt::com_ptr<ID3D11UnorderedAccessView> deferredArgsUAV;
 	std::unique_ptr<Buffer> deferredTiles;  ///< per list: its tiles (t101 of the vertex stage)
 	uint32_t deferredMaxTiles = 0;
-	std::vector<DeferredMesh> deferredMeshes;  ///< this frame's recorded meshes, by tag - 1
+	std::vector<uint32_t> deferredMeshes;  ///< start index (GridMeshStart - slot) of each grid the stencil pass recorded this frame, by tag - 1
 	uint32_t deferredMeshesFrame = UINT32_MAX;
 	uint32_t deferredTilesFrame = UINT32_MAX;
 	// The shore train once per 2x2 pixels of the record (DeferredShoreCS): t46-t48 of the surface and point light passes.
