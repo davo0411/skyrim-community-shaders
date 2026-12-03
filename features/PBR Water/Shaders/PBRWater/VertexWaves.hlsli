@@ -1,13 +1,11 @@
 #ifndef __PBR_WATER_VERTEX_WAVES_HLSLI__
 #define __PBR_WATER_VERTEX_WAVES_HLSLI__
 
-// ============================================================================
 // PBR Water - the waves at one vertex of the surface.
 //
 // The geometry's whole wave program: DisplaceSurface. The water vertex shader runs it for the engine's meshes, and the
 // projected grid (ProjectedGridCS) runs it once a frame for every vertex it lays out, which every pass of the frame then
 // draws. One function, so the two never drift apart. Needs PBRWater.hlsli.
-// ============================================================================
 
 namespace PBRWater
 {

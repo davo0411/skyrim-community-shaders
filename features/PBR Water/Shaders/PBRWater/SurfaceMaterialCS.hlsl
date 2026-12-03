@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - the deferred surface's
-// material (PBRWater::BakeSurfaceMaterial).
+// PBR Water - the deferred surface's material (PBRWater::BakeSurfaceMaterial).
 //
 // After the stencil pass and DeferredShoreCS this pass evaluates the waves, shore train and foam coverage once for
 // every recorded pixel (PBRWater::EvaluateSurface), rebuilding each from its record as PBRWaterDeferred::Resolve does,
@@ -8,7 +7,7 @@
 //
 // A compute shader has no screen derivatives: the pixel's footprint on the water and the cascades' texture-coordinate
 // derivatives come from the rays through the neighbouring pixels met with the horizontal plane of the undisplaced point
-// (as DeferredShoreCS does the footprint). ============================================================================
+// (as DeferredShoreCS does the footprint).
 
 #define PBRW_MATERIAL_CS
 

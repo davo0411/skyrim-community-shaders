@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the displaced water surface in Skylighting's occlusion maps.
 //
 // Skylighting finds how much sky each probe sees from depth maps rendered from the sky, one random direction a
@@ -10,7 +9,6 @@
 // A camera-centred grid over the still water level of the cells around the eye, displaced like the water mesh
 // (waves, surf), drawn depth-only with Skylighting's occlusion transform. Grid points in cells without water go
 // far below everything, so they occlude nothing.
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 
@@ -24,7 +22,7 @@ cbuffer SkylightingOccluderCB : register(b0)
 
 struct VS_OUTPUT
 {
-	float4 Position: SV_POSITION;
+	float4 Position : SV_POSITION;
 };
 
 VS_OUTPUT main(uint id : SV_VertexID)

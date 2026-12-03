@@ -1,10 +1,9 @@
-// ============================================================================ PBR Water - the deferred surface's tiles
-// (Deferred.hlsli).
+// PBR Water - the deferred surface's tiles (Deferred.hlsli).
 //
 // Sorts the screen's 8x8 pixel tiles by the grids the stencil pass recorded in them, so each grid's surface and point
 // light draws cover only its own tiles (DrawInstancedIndirect, one instance a tile). A tile whose nearest recorded
 // water lies beyond FarDistance goes to the grid's distant list instead, which the surface pass shades at half
-// resolution (DeferredFar.hlsl). ============================================================================
+// resolution (DeferredFar.hlsl).
 
 #include "Common/FrameBuffer.hlsli"
 #include "PBRWater/DeferredCommon.hlsli"

@@ -3,10 +3,8 @@
 
 #include "Common/Math.hlsli"
 
-// ============================================================================
 // PBR Water - procedural noise shared by the shore waves, water clarity, wind and windrows (the foam pattern is a
 // baked texture: PBRWater/Foam.hlsli).
-// ============================================================================
 
 namespace PBRWater
 {

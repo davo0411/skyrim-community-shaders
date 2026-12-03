@@ -5,27 +5,18 @@
 #include "PBRWater/Foam.hlsli"
 #include "PBRWater/Optics.hlsli"
 
-// ============================================================================
 // PBR Water - pixel shading helpers.
 //
-//   Surface   : FFT wave normals, trilinear / anisotropically filtered over the pixel footprint; the
-//               slope variance the filter averages away is recovered from mip-filtered second moments
-//               (LEAN mapping, Olano & Baker 2010; Bruneton et al. 2010) and folded into the GGX
-//               roughness, so distant water keeps its glitter energy instead of aliasing.
-//   Interface : exact dielectric Fresnel (air/water IOR 1.333), including total internal
-//               reflection when seen from below (Snell's window).
-//   Volume    : Beer-Lambert transmittance along the refracted path, with extinction from the water
-//               form's shallow colour and visibility plus spatially varying sediment, light reaching
-//               the bottom attenuated by K_d, and in-scattering towards the body colour (Optics.hlsli).
-//   Scatter   : sunlight transmitted through thin wave crests (Optics.hlsli).
-//   Sun       : the waves shade themselves from the sun: each point marches towards it through a heightfield of the
-//               displaced surface around the eye (PBRWater::UpdateSunMap). The water it crosses hides the sun's glint
-//               and attenuates the light reaching the foam and the water below; the crest glow reads its thickness.
-//   Wind      : micro-roughness from the local wind (Cox & Munk 1954): the lee of the upwind shore lies
-//               glassy and rain roughens the surface.
-//   Foam      : a coverage made where the waves break (PBRWater.hlsli) drawn with the baked foam texture
-//               (PBRWater/Foam.hlsli).
-// ============================================================================
+//   Surface : FFT wave normals filtered over the pixel footprint; the slope variance the filter averages away is
+//             recovered from mip-filtered second moments (LEAN mapping, Olano & Baker 2010; Bruneton et al. 2010) and
+//             folded into the GGX roughness, so distant water keeps its glitter energy instead of aliasing.
+//   Sun     : each point marches towards the sun through a heightfield of the displaced surface around the eye
+//             (PBRWater::UpdateSunMap). The water it crosses hides the sun's glint and attenuates the light reaching
+//             the foam and the water below; the crest glow reads its thickness.
+//   Wind    : micro-roughness from the local wind (Cox & Munk 1954): the lee of the upwind shore lies glassy and rain
+//             roughens the surface.
+//   Foam    : a coverage made where the waves break (PBRWater.hlsli), drawn with the baked foam texture (Foam.hlsli).
+//   Fresnel, extinction and in-scattering are in Optics.hlsli.
 
 namespace PBRWater
 {
@@ -108,10 +99,6 @@ namespace PBRWater
 		return saturate(sqrt(alpha));
 	}
 
-	// ------------------------------------------------------------------------
-	// Wind on the surface
-	// ------------------------------------------------------------------------
-
 	/**
 	 * Wind speed (m/s) just above the water. Close to the upwind shore (short fetch) the water lies in the lee, where the
 	 * wind has not yet reached the surface.
@@ -176,9 +163,6 @@ namespace PBRWater
 	/// across it, with bubbles 2.7 times smaller in the walls between them.
 	float FoamTile() { return Tune5.z * UnitsPerMetre * PBRWaterFoam::BubblesPerTile; }
 
-	// ------------------------------------------------------------------------
-	// Per-pixel surface
-	// ------------------------------------------------------------------------
 	struct SurfaceShading
 	{
 		float3 normal;

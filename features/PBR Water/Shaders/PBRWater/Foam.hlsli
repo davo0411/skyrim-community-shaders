@@ -1,8 +1,7 @@
 #ifndef __PBR_WATER_FOAM_HLSLI__
 #define __PBR_WATER_FOAM_HLSLI__
 
-// ============================================================================ PBR Water - drawing foam from a
-// coverage.
+// PBR Water - drawing foam from a coverage.
 //
 // Foam is a coverage (0..1, how much of the surface is foam) turned into a pattern by the "black point fade" of Crest
 // (wave-harmonic/crest, MIT, OceanFoam.hlsl WhiteFoamTexture): the foam texture is thresholded at 1 - coverage, so as
@@ -10,7 +9,6 @@
 // at start-up by FoamPattern.cpp) stores the coverage at which each texel whitens, equalised, so the thresholded share
 // equals the coverage. It is sampled where the surface is, projected from above; steep faces are drawn as the plain
 // coverage. All foam (the sea's, the breakers', the surf's) goes through here as one coverage.
-// ============================================================================
 
 // The foam pattern's anti-tiling is Terrain Variation's (it defines TERRAIN_VARIATION for the water shaders when it is
 // installed); without it the foam is read plainly.
@@ -52,8 +50,7 @@ namespace PBRWaterFoam
 	 * @param tile size of the foam texture's tile (units): BubblesPerTile bubbles across
 	 * @param s sampler (wrap, anisotropic)
 	 * @param detail 0..1 how much of the pattern is shown, as for distance: steep faces (where the projection from
-	 *   above
-	 *               would stretch it) take 0 and are drawn as the coverage, with the same translucency
+	 *               above would stretch it) take 0 and are drawn as the coverage, with the same translucency
 	 */
 	float SurfaceFoam(float2 p, float foam, float tile, SamplerState s, float detail)
 	{

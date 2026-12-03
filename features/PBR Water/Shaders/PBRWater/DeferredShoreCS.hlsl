@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - the shore wave train for the
-// deferred surface, once per 2x2 pixels.
+// PBR Water - the shore wave train for the deferred surface, once per 2x2 pixels.
 //
 // The shore train (PBRWater::ShoreWaves) is some hundreds of instructions a pixel where it reaches, yet it varies over
 // a wave's length, not from pixel to pixel. After the stencil pass this pass evaluates it once for every 2x2 pixels
@@ -8,7 +7,7 @@
 //
 // Each block's train is packed into three uint4 (PBRWater::BakedShoreTrain unpacks them): half floats for the
 // displacements, slopes and stretches, eight bits for the 0..1 shares, and the distance of the pixel it was evaluated
-// at. ============================================================================
+// at.
 
 #include "Common/FrameBuffer.hlsli"
 #include "PBRWater/DeferredCommon.hlsli"

@@ -1,7 +1,7 @@
 #ifndef __PBR_WATER_DEFERRED_HLSLI__
 #define __PBR_WATER_DEFERRED_HLSLI__
 
-// ============================================================================ PBR Water - the deferred surface.
+// PBR Water - the deferred surface.
 //
 // The surface and point light passes would shade a pixel once for every triangle of its 2x2 quad, about 1.75 times per
 // water pixel with the grids' small triangles. The stencil pass draws the triangles and also writes, per pixel, which
@@ -17,7 +17,6 @@
 // between the two passes, and a nearer water draw without a record leaves another depth there. The tag target is
 // cleared every frame (PBRWater::DrawRecordedStencil) and carries 16 bits of the depth to compare. Needs Water.hlsl's
 // VS_INPUT, VS_OUTPUT, WaterVertexWith and the vertex constants (b8-b10 in the pixel stage).
-// ============================================================================
 
 #include "PBRWater/DeferredCommon.hlsli"
 #if defined(PBRW_MATERIAL)
@@ -66,19 +65,15 @@ namespace PBRWaterDeferred
 	/// them over the half-size target, whose Viewport is half the screen's.
 	float4 TileVertex(uint vertexID, uint instanceID)
 	{
-		uint packed = Tiles[Mode.x * Tag.y + instanceID];
-		static const float2 Corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
 		float tile = Mode.y == PBRWATER_DEFERRED_HALF ? PBRWATER_DEFERRED_TILE / 2 : PBRWATER_DEFERRED_TILE;
-		float2 pixel = (float2(packed & 0xFFFF, packed >> 16) + Corners[vertexID % 6]) * tile;
-		float2 ndc = min(pixel / Viewport.xy, 1.0) * 2.0 - 1.0;
-		return float4(ndc.x, -ndc.y, 0.0, 1.0);
+		return PBRWaterTileCorner(Tiles[Mode.x * Tag.y + instanceID], vertexID, tile, Viewport.xy);
 	}
 #endif
 
 #if defined(PBRW_DEFERRED)
 	Texture2D<uint> Tags : register(t38);
 	Texture2D<float4> Waves : register(t39);
-	// t40: free (the record's surface noise, now read from the bake)
+	// t40: unused
 	Texture2D<float2> TexCoords : register(t41);
 	Texture2D<float> SceneDepth : register(t42);
 #	if defined(PBRW_MATERIAL)

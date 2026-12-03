@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - the distant water's
-// upsampling (PBRWater::DrawDeferredSurface).
+// PBR Water - the distant water's upsampling (PBRWater::DrawDeferredSurface).
 //
 // Beyond a distance (DeferredTilesCS) the water's detail is far finer than a pixel and the surface program filters it
 // down anyway, so those tiles are shaded at a quarter of the pixels, one of every 2x2 into a half-size target
@@ -9,7 +8,6 @@
 // frame, so the temporal filter gathers all four.
 //
 // Compiled twice: VSHADER for the tiles (Deferred.hlsli's TileVertex), PSHADER for the pixels.
-// ============================================================================
 
 #include "Common/FrameBuffer.hlsli"
 #include "PBRWater/DeferredCommon.hlsli"
@@ -29,11 +27,7 @@ StructuredBuffer<uint> Tiles : register(t101);
 float4 main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID) :
 	SV_Position
 {
-	uint packed = Tiles[Mode.x * Tag.y + instanceID];
-	static const float2 Corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
-	float2 pixel = (float2(packed & 0xFFFF, packed >> 16) + Corners[vertexID % 6]) * PBRWATER_DEFERRED_TILE;
-	float2 ndc = min(pixel / Viewport.xy, 1.0) * 2.0 - 1.0;
-	return float4(ndc.x, -ndc.y, 0.0, 1.0);
+	return PBRWaterTileCorner(Tiles[Mode.x * Tag.y + instanceID], vertexID, PBRWATER_DEFERRED_TILE, Viewport.xy);
 }
 #endif
 
