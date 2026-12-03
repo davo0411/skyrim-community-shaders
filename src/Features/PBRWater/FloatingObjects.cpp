@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <limits>
 
 namespace
 {
@@ -64,6 +63,13 @@ namespace
 		return t * t * (3.0f - 2.0f * t);
 	}
 
+	/// Wave displacement fade with distance from the camera: the water shader's fade, then out to the scan range.
+	float DistanceFade(const FloatingObjects::Settings& settings, float distance)
+	{
+		return (1.0f - Smoothstep(settings.fadeStart, settings.fadeEnd, distance)) *
+		       (1.0f - Smoothstep(settings.range * 0.85f, settings.range, distance));
+	}
+
 	/// World box of a reference from its base object's bounds and its 3D's world transform.
 	WorldBox GetWorldBox(RE::TESObjectREFR* ref, const RE::NiAVObject* node)
 	{
@@ -87,6 +93,14 @@ namespace
 		box.minZ = box.centre.z - reach;
 		box.maxZ = box.centre.z + reach;
 		return box;
+	}
+
+	/// The box's first axis flattened to the horizontal plane (unit length; +x when it points straight up or down).
+	RE::NiPoint3 HorizontalAxis(const WorldBox& box)
+	{
+		const RE::NiPoint3 axis = { box.axis[0].x, box.axis[0].y, 0.0f };
+		const float length = axis.Length();
+		return length > 1e-3f ? axis / length : RE::NiPoint3{ 1.0f, 0.0f, 0.0f };
 	}
 
 	bool FlatWaterHeight(RE::TESObjectREFR* ref, const RE::NiPoint3& position, float& height)
@@ -293,24 +307,6 @@ namespace
 		return lit;
 	}
 
-	/// Something grown onto a rock, a pile or the bed (barnacles, coral, rooted weed): solid within reach of
-	/// its base, along its own down axis (it is placed facing away from what it grows on) or straight down.
-	bool IsAttached(RE::TES* tes, RE::TESObjectREFR* ref, const WorldBox& box)
-	{
-		const float reach = 2.0f * box.half.z + 15.0f;
-		for (const RE::NiPoint3& down : { box.axis[2] * -1.0f, RE::NiPoint3{ 0.0f, 0.0f, -1.0f } }) {
-			RE::bhkPickData pick{};
-			const RE::NiPoint3 from = box.centre;
-			const RE::NiPoint3 to = from + down * reach;
-			pick.rayInput.from = RE::hkVector4(from.x * SkyrimToHavok, from.y * SkyrimToHavok, from.z * SkyrimToHavok, 0.0f);
-			pick.rayInput.to = RE::hkVector4(to.x * SkyrimToHavok, to.y * SkyrimToHavok, to.z * SkyrimToHavok, 0.0f);
-			tes->Pick(pick);
-			if (pick.rayOutput.rootCollidable && RE::TESHavokUtilities::FindCollidableRef(*pick.rayOutput.rootCollidable) != ref)
-				return true;
-		}
-		return false;
-	}
-
 	/// The first collision on the segment from `from` to `to`: its reference (null: none found) and the share of the way to it.
 	bool Pick(RE::TES* tes, const RE::NiPoint3& from, const RE::NiPoint3& to, RE::TESObjectREFR*& hitRef, float& fraction)
 	{
@@ -328,13 +324,24 @@ namespace
 
 	/// Casts a ray straight down from `from` over `length` units. Returns whether anything solid was hit and
 	/// the reference it belongs to (null for the landscape).
-	bool PickBelow(RE::TES* tes, const RE::NiPoint3& from, float length, RE::TESObjectREFR*& hitRef, float& hitZ)
+	bool PickBelow(RE::TES* tes, const RE::NiPoint3& from, float length, RE::TESObjectREFR*& hitRef)
 	{
 		float fraction = 0.0f;
-		if (!Pick(tes, from, { from.x, from.y, from.z - length }, hitRef, fraction))
-			return false;
-		hitZ = from.z - length * fraction;
-		return true;
+		return Pick(tes, from, { from.x, from.y, from.z - length }, hitRef, fraction);
+	}
+
+	/// Something grown onto a rock, a pile or the bed (barnacles, coral, rooted weed): solid within reach of
+	/// its base, along its own down axis (it is placed facing away from what it grows on) or straight down.
+	bool IsAttached(RE::TES* tes, RE::TESObjectREFR* ref, const WorldBox& box)
+	{
+		const float reach = 2.0f * box.half.z + 15.0f;
+		for (const RE::NiPoint3& down : { box.axis[2] * -1.0f, RE::NiPoint3{ 0.0f, 0.0f, -1.0f } }) {
+			RE::TESObjectREFR* hitRef = nullptr;
+			float fraction = 0.0f;
+			if (Pick(tes, box.centre, box.centre + down * reach, hitRef, fraction) && hitRef != ref)
+				return true;
+		}
+		return false;
 	}
 
 	void ApplyTransform(RE::NiAVObject* node, const RE::NiPoint3& position, const RE::NiMatrix3& rotation)
@@ -373,10 +380,6 @@ struct FloatingObjects::Candidate
 	float area = 0.0f;
 	bool merged = false;
 };
-
-// ============================================================================
-// Detection
-// ============================================================================
 
 void FloatingObjects::LoadBobbingFrameworkExclusions()
 {
@@ -531,7 +534,7 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 			const bool free = !BedHeight(tes, snapshot, box.centre.x, box.centre.y, box.maxZ + 1000.0f, bed) || bed < box.minZ - 5.0f;
 			const bool topLevel = (node->local.translate - ref->GetPosition()).Length() < 1.0f;
 			if (settings.move && riderType && (atSurface || underSurface) && free && topLevel && HasLitGeometry(node) && !FindDynamicBody(node) && !IsTerrainFeatureModel(path) &&
-			    !IsAttached(tes, ref, box)) {
+				!IsAttached(tes, ref, box)) {
 				Rider rider;
 				rider.ref = ref->GetHandle();
 				rider.id = id;
@@ -605,9 +608,8 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 		// ...and not standing on a structure (a pile, a pier, a wreck) right under it. The terrain was tested
 		// above; a ray that only finds the bed is no reason to stay put.
 		RE::TESObjectREFR* below = nullptr;
-		float belowZ = 0.0f;
 		// The ray starts just under the bounds, which can still be inside the reference's own collision.
-		if (PickBelow(tes, { box.centre.x, box.centre.y, box.minZ - 1.0f }, std::max(0.1f * draft, 10.0f), below, belowZ) && below && below != ref) {
+		if (PickBelow(tes, { box.centre.x, box.centre.y, box.minZ - 1.0f }, std::max(0.1f * draft, 10.0f), below) && below && below != ref) {
 			anchors.push_back(box);
 			keepStill(c);
 			Reject(id, "stands on another object");
@@ -694,9 +696,7 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 
 		Floater f;
 		f.hull = makePart(lead.ref);
-		RE::NiPoint3 axisX = { lead.box.axis[0].x, lead.box.axis[0].y, 0.0f };
-		const float axisLength = axisX.Length();
-		f.axisX = axisLength > 1e-3f ? axisX / axisLength : RE::NiPoint3{ 1.0f, 0.0f, 0.0f };
+		f.axisX = HorizontalAxis(lead.box);
 		f.axisY = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(f.axisX);
 		f.pivot = { lead.box.centre.x, lead.box.centre.y, lead.flatZ };
 		f.flatZ = lead.flatZ;
@@ -718,11 +718,8 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 			f.profile = MeasureProfile(tes, hullForms, f.pivot, f.axisX, f.axisY, f.halfLength, f.halfWidth, f.freeboard);
 		}
 
-		// A box hull: displaced mass rho A d, heave period 2 pi sqrt(d / g); it tilts somewhat slower.
-		const float lengthM = 2.0f * f.halfLength * MetresPerUnit;
-		const float widthM = 2.0f * f.halfWidth * MetresPerUnit;
+		// A box hull heaves with period 2 pi sqrt(d / g); it tilts somewhat slower.
 		const float draftM = std::clamp(f.draft * MetresPerUnit, 0.05f, 8.0f);
-		f.massKg = WaterDensity * std::max(lengthM * widthM, 0.01f) * draftM;
 		f.omegaHeave = std::clamp(std::sqrt(Gravity / draftM), 0.5f, 8.0f);
 		f.omegaTilt = f.omegaHeave * 0.75f;
 
@@ -740,9 +737,7 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 		if (stillHulls.contains(id) || owner.contains(id))
 			continue;
 		Floater shape;
-		RE::NiPoint3 axisX = { c.box.axis[0].x, c.box.axis[0].y, 0.0f };
-		const float axisLength = axisX.Length();
-		shape.axisX = axisLength > 1e-3f ? axisX / axisLength : RE::NiPoint3{ 1.0f, 0.0f, 0.0f };
+		shape.axisX = HorizontalAxis(c.box);
 		shape.axisY = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(shape.axisX);
 		shape.pivot = { c.box.centre.x, c.box.centre.y, c.flatZ };
 		shape.flatZ = c.flatZ;
@@ -783,10 +778,9 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 		// Directly under it, down to the keel, there must be this hull or something riding it: open water
 		// under it means it stands beside the hull (a dock, a crate on the dock), not on it.
 		RE::TESObjectREFR* below = nullptr;
-		float belowZ = 0.0f;
 		const float start = box.minZ - 1.0f;
 		if (start > keelZ) {
-			if (!PickBelow(tes, { box.centre.x, box.centre.y, start }, start - keelZ + 5.0f, below, belowZ))
+			if (!PickBelow(tes, { box.centre.x, box.centre.y, start }, start - keelZ + 5.0f, below))
 				return false;
 			const auto it = below ? owner.find(below->GetFormID()) : owner.end();
 			if (it == owner.end() || it->second != hullId)
@@ -863,17 +857,11 @@ void FloatingObjects::Scan(const Settings& settings, const PBRWaterModel::WaveSn
 	}
 }
 
-// ============================================================================
-// Motion
-// ============================================================================
-
 void FloatingObjects::UpdateFloater(Floater& f, const PBRWaterModel::WaveSnapshot& snapshot, const Settings& settings, float dt, const RE::NiPoint3& camera)
 {
 	// Same distance fade as the rendered wave geometry, so hulls far away settle with the flattening sea.
 	const float distance = (f.pivot - camera).Length();
-	const float fade = (1.0f - Smoothstep(settings.fadeStart, settings.fadeEnd, distance)) *
-	                   (1.0f - Smoothstep(settings.range * 0.85f, settings.range, distance));
-	const float gain = settings.response * fade;
+	const float gain = settings.response * DistanceFade(settings, distance);
 
 	// The water parcels under the hull: centre, then both ends of each axis.
 	const float su = SampleSpread * f.halfLength;
@@ -1266,8 +1254,7 @@ void FloatingObjects::UpdateRiders(const PBRWaterModel::WaveSnapshot& snapshot, 
 		// motion is added to wherever they are.
 		const RE::NiPoint3 position = ref->GetPosition();
 		const float distance = position.GetDistance(camera);
-		const float fade = (1.0f - Smoothstep(settings.fadeStart, settings.fadeEnd, distance)) *
-		                   (1.0f - Smoothstep(settings.range * 0.85f, settings.range, distance)) * settings.response;
+		const float fade = DistanceFade(settings, distance) * settings.response;
 		RE::NiPoint3 offset{};
 		if (fade > 0.0f) {
 			const double x = position.x;
@@ -1321,10 +1308,6 @@ std::string FloatingObjects::Describe(const RE::TESObjectREFR* ref) const
 	}
 	return "Not examined: out of range, not loaded or not in water";
 }
-
-// ============================================================================
-// Hull masks
-// ============================================================================
 
 FloatingObjects::HullProfile FloatingObjects::MeasureProfile(RE::TES* tes, const std::unordered_set<RE::FormID>& hull, const RE::NiPoint3& pivot, const RE::NiPoint3& axisX,
 	const RE::NiPoint3& axisY, float halfLength, float halfWidth, float freeboard)
@@ -1453,10 +1436,6 @@ void FloatingObjects::PublishMasks(const RE::NiPoint3& camera)
 	std::scoped_lock lock(maskMutex);
 	masks = std::move(next);
 }
-
-// ============================================================================
-// Release
-// ============================================================================
 
 bool FloatingObjects::IsIntact(const Floater& f)
 {

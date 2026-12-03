@@ -117,10 +117,6 @@ void from_json(const nlohmann::json& j, SprayParticles::Emitter& e)
 	SprayParticles::Sanitize(e);
 }
 
-// ============================================================================
-// Emitters
-// ============================================================================
-
 SprayParticles::Emitters SprayParticles::DefaultEmitters()
 {
 	// Many small particles rather than a few large ones: the sheet a breaker throws tears into ligaments and droplets
@@ -412,10 +408,6 @@ SprayParticles::EmitterGpu SprayParticles::ToGpu(const Emitter& e, float amount)
 	return g;
 }
 
-// ============================================================================
-// Resources
-// ============================================================================
-
 void SprayParticles::SetupResources()
 {
 	auto device = globals::d3d::device;
@@ -556,10 +548,6 @@ void SprayParticles::Reset()
 	idleTime = 0.0f;
 }
 
-// ============================================================================
-// Simulation
-// ============================================================================
-
 void SprayParticles::Update(const FrameInput& input, const Settings& settings)
 {
 	if (!ready)
@@ -671,10 +659,6 @@ void SprayParticles::Update(const FrameInput& input, const Settings& settings)
 	// The living, for the draw's instance count.
 	context->CopyStructureCount(drawArgs->resource.get(), 4, alive->uav.get());
 }
-
-// ============================================================================
-// Draw
-// ============================================================================
 
 void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 {
