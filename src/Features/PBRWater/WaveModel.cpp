@@ -1,8 +1,6 @@
 #include "WaveModel.h"
 #include "WaveModelMath.h"
 
-#include <DirectXPackedVector.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -100,6 +98,33 @@ namespace PBRWaterModel
 		}
 
 		// ---- end of shared code ----
+
+		/// Variance m0 of a JONSWAP spectrum, integrated over omega from `lowRatio` to `highRatio` times its peak (log-spaced midpoint rule).
+		double JonswapVariance(float peak, float alpha, float gamma, double lowRatio, double highRatio)
+		{
+			constexpr int Samples = 512;
+			const double lo = std::log(lowRatio * peak), hi = std::log(highRatio * peak);
+			double w0 = std::exp(lo);  // each step's upper node is the next one's lower: exp'd once
+			double m0 = 0.0;
+			for (int i = 0; i < Samples; ++i) {
+				const double w1 = std::exp(lo + (hi - lo) * (i + 1) / Samples);
+				m0 += Jonswap(static_cast<float>(0.5 * (w0 + w1)), peak, alpha, gamma) * (w1 - w0);
+				w0 = w1;
+			}
+			return m0;
+		}
+
+		/// a + (b - a) t
+		float Mix(float a, float b, float t)
+		{
+			return a + (b - a) * t;
+		}
+
+		/// Whether the sea state carries a swell at all.
+		bool HasSwell(const SpectrumParams& params)
+		{
+			return params.swellHeight > 0.01f && params.swellPeriod > 1.0f;
+		}
 
 		/// Height spectrum along wavenumber magnitude k (rad/m), directions integrated: S(omega) d(omega)/dk.
 		float BandDensity(const OceanSpectrum& s, float k)
@@ -344,9 +369,7 @@ namespace PBRWaterModel
 		};
 	}
 
-	// ========================================================================
 	// Spectrum
-	// ========================================================================
 
 	void OceanNoise(int32_t m, int32_t n, uint32_t cascade, float& re, float& im)
 	{
@@ -394,10 +417,9 @@ namespace PBRWaterModel
 	namespace
 	{
 		/**
-		 * The integrals of a sea state: the swell's level, each band's statistics and the wind sea's variance. A few
-		 * thousand exp and pow, and a function of the wind speed, the height scale, the swell's height, period and
-		 * peakedness and the FFT size alone, not of the directions: GenerateSpectrum runs every frame, while these change
-		 * only as the wind speed or the settings do.
+		 * The integrals of a sea state: the swell's level, each band's statistics and the wind sea's variance. They depend
+		 * on the wind speed, height scale, swell height, period and peakedness and the FFT size, not on the directions,
+		 * so GenerateSpectrum caches them between frames.
 		 */
 		struct SpectrumIntegrals
 		{
@@ -428,16 +450,8 @@ namespace PBRWaterModel
 		{
 			// Swell: a narrow JONSWAP from a distant storm, scaled to the requested significant height.
 			s.swellAlpha = 0.0f;
-			if (params.swellHeight > 0.01f && params.swellPeriod > 1.0f) {
-				double m0 = 0.0;
-				constexpr int Samples = 512;
-				const double lo = std::log(0.3 * s.swellPeak), hi = std::log(8.0 * s.swellPeak);
-				double w0 = std::exp(lo);  // each step's upper node is the next one's lower: exp'd once
-				for (int i = 0; i < Samples; ++i) {
-					const double w1 = std::exp(lo + (hi - lo) * (i + 1) / Samples);
-					m0 += Jonswap(static_cast<float>(0.5 * (w0 + w1)), s.swellPeak, 1.0f, s.swellGamma) * (w1 - w0);
-					w0 = w1;
-				}
+			if (HasSwell(params)) {
+				const double m0 = JonswapVariance(s.swellPeak, 1.0f, s.swellGamma, 0.3, 8.0);
 				const double target = params.swellHeight * 0.25;
 				s.swellAlpha = m0 > 0.0 ? static_cast<float>(target * target / m0) : 0.0f;
 			}
@@ -483,17 +497,7 @@ namespace PBRWaterModel
 
 			// The wind sea on its own (Hs = 4 sqrt(m0)), over the whole spectrum rather than the cascades' bands: the shore
 			// waves take their heights from it.
-			double m0 = 0.0;
-			{
-				constexpr int Samples = 512;
-				const double lo = std::log(0.3 * s.peakOmega), hi = std::log(20.0 * s.peakOmega);
-				double w0 = std::exp(lo);
-				for (int i = 0; i < Samples; ++i) {
-					const double w1 = std::exp(lo + (hi - lo) * (i + 1) / Samples);
-					m0 += Jonswap(static_cast<float>(0.5 * (w0 + w1)), s.peakOmega, JonswapAlpha, JonswapGamma) * (w1 - w0);
-					w0 = w1;
-				}
-			}
+			const double m0 = JonswapVariance(s.peakOmega, JonswapAlpha, JonswapGamma, 0.3, 20.0);
 
 			out.valid = true;
 			out.windSpeed = s.windSpeed;
@@ -525,8 +529,7 @@ namespace PBRWaterModel
 		s.swellGamma = std::max(params.swellGamma, 1.0f);
 		s.swellSpread = std::clamp(params.swellSpread, 1.0f, 120.0f);
 
-		const bool hasSwell = params.swellHeight > 0.01f && params.swellPeriod > 1.0f;
-		if (hasSwell) {
+		if (HasSwell(params)) {
 			s.swellPeak = static_cast<float>(TwoPi) / params.swellPeriod;
 			s.swellDirX = std::cos(params.swellDirection);
 			s.swellDirY = std::sin(params.swellDirection);
@@ -603,15 +606,14 @@ namespace PBRWaterModel
 		// The dominant sea: the swell where it is higher than the open-sea wind sea, else the wind sea.
 		const bool swell = spectrum.swellHeight > spectrum.windSeaHeight;
 		const float peak = swell ? spectrum.swellPeak : spectrum.peakOmega;
-		// Skyrim's coast is compressed as its distances are (FetchScale): a bay a few hundred metres across holds the coast of
-		// a real one kilometres across. Waves of the open sea's period would be as long as the beach is deep, one crest at a
-		// time, so its shores get waves of the short periods that fit a train of them on these beds.
+		// Skyrim's coast is compressed as its distances are (FetchScale), so waves of the open sea's period would be as
+		// long as the beach is deep: shores get the short periods that fit a train of crests on these beds.
 		const float targetOmega = std::clamp(peak, static_cast<float>(TwoPi / tuning.longestPeriod), static_cast<float>(TwoPi / tuning.shortestPeriod));
 		const float targetSwellDirection = std::atan2(spectrum.swellDirY, spectrum.swellDirX);
 
 		if (previous && previous->omega > 0.0f) {
-			// Eased over 8 s (as the wind), in log space so up and down take as long: when the swell overtakes the wind
-			// sea the period changes, and every crest would close up or spread at once.
+			// Eased over 8 s (as the wind), in log space so up and down take as long, so a change of dominant sea never
+			// closes up or spreads every crest at once.
 			const float ease = 1.0f - static_cast<float>(std::exp(-std::max(dt, 0.0) / 8.0));
 			p.omega = previous->omega * std::exp((std::log(targetOmega) - std::log(previous->omega)) * ease);
 			p.seaOmega = previous->seaOmega * std::exp((std::log(std::max(peak, 1e-3f)) - std::log(std::max(previous->seaOmega, 1e-3f))) * ease);
@@ -629,16 +631,15 @@ namespace PBRWaterModel
 		p.period = static_cast<float>(TwoPi) / p.omega;
 		const float L0 = G * p.period * p.period / static_cast<float>(TwoPi);  // m
 		p.deepLength = L0 * units;
-		// The run-up is the real sea's: its waves keep their own period, not the short one the shore train is drawn with
-		// to fit Skyrim's beds. Stockdon's run-up grows with sqrt(H0 L0), so the train's 3 s wavelength gave a third of it.
+		// The run-up is the real sea's: its waves keep their own period, not the shore train's short one (Stockdon's
+		// run-up grows with sqrt(H0 L0)).
 		const float seaPeriod = static_cast<float>(TwoPi) / std::max(p.seaOmega, 1e-3f);
 		const float seaL0 = G * seaPeriod * seaPeriod / static_cast<float>(TwoPi);  // m
 		p.seaLength = seaL0 * units;
 
-		// Bound of the run-up: Stockdon et al. (2006), 2 % exceedance, R = 1.1 (<eta> + S / 2) with set-up
-		// <eta> = 0.35 b sqrt(H0 L0) and swash S = sqrt(H0 L0 (0.563 b^2 + 0.004)), for the highest wave of the biggest set
-		// (ShoreSet at most ShoreSetCeiling) of the full open sea (its significant height, as Stockdon fit it) on a steep (b = 0.2)
-		// beach, with a margin: a bound for the mesh and the swash simulation's sheet (Shore0.w).
+		// Run-up bound for the mesh and the swash simulation's sheet (Shore0.w): Stockdon et al. (2006), 2 % exceedance,
+		// R = 1.1 (<eta> + S / 2) with set-up <eta> = 0.35 b sqrt(H0 L0) and swash S = sqrt(H0 L0 (0.563 b^2 + 0.004)),
+		// for the biggest set's highest wave (ShoreSetCeiling) on a steep (b = 0.2) beach, with a margin.
 		constexpr float Slope = 0.2f;
 		const float highest = ShoreSetCeiling * p.MaxDeepHeight() / units;
 		const float hl = std::sqrt(highest * seaL0);
@@ -647,9 +648,7 @@ namespace PBRWaterModel
 		return p;
 	}
 
-	// ========================================================================
 	// CPU mirror
-	// ========================================================================
 
 	namespace
 	{
@@ -813,9 +812,7 @@ namespace PBRWaterModel
 		alpha = 0.0f;
 	}
 
-	// ========================================================================
 	// Environment
-	// ========================================================================
 
 	float FetchPeakOmega(float fetchMetres, float windSpeed, float openSeaPeak)
 	{
@@ -848,49 +845,6 @@ namespace PBRWaterModel
 		const float fx = (x - minX) / stepX;
 		const float fy = (y - minY) / stepY;
 		return fx >= 0.0f && fy >= 0.0f && fx <= static_cast<float>(width - 1) && fy <= static_cast<float>(height - 1);
-	}
-
-	void Bathymetry::BuildBlockMinima()
-	{
-		blockWidth = (width - 1 + Block - 1) / Block;
-		blockHeight = (height - 1 + Block - 1) / Block;
-		blockMin.assign(static_cast<size_t>(blockWidth) * blockHeight, std::numeric_limits<float>::max());
-		for (uint32_t y = 0; y < height; ++y) {
-			// A texel on a block's edge bounds the triangles of the blocks on both sides of it.
-			const uint32_t by0 = y > 0 ? (y - 1) / Block : 0, by1 = std::min(y / Block, blockHeight - 1);
-			const float* row = &heights[static_cast<size_t>(y) * width];
-			for (uint32_t x = 0; x < width; ++x) {
-				const uint32_t bx0 = x > 0 ? (x - 1) / Block : 0, bx1 = std::min(x / Block, blockWidth - 1);
-				for (uint32_t by = by0; by <= by1; ++by) {
-					for (uint32_t bx = bx0; bx <= bx1; ++bx) {
-						float& m = blockMin[static_cast<size_t>(by) * blockWidth + bx];
-						m = std::min(m, row[x]);
-					}
-				}
-			}
-		}
-	}
-
-	float Bathymetry::LowestOver(float x0, float y0, float x1, float y1, uint32_t maxBlocks) const
-	{
-		constexpr float none = -std::numeric_limits<float>::max();
-		if (blockMin.empty())
-			return none;
-		const float span = static_cast<float>(Block);
-		const float fx0 = (x0 - minX) / (stepX * span), fx1 = (x1 - minX) / (stepX * span);
-		const float fy0 = (y0 - minY) / (stepY * span), fy1 = (y1 - minY) / (stepY * span);
-		if (fx0 < 0.0f || fy0 < 0.0f || fx1 >= static_cast<float>(blockWidth) || fy1 >= static_cast<float>(blockHeight))
-			return none;
-		const uint32_t bx0 = static_cast<uint32_t>(fx0), bx1 = static_cast<uint32_t>(fx1);
-		const uint32_t by0 = static_cast<uint32_t>(fy0), by1 = static_cast<uint32_t>(fy1);
-		if ((bx1 - bx0 + 1) * (by1 - by0 + 1) > maxBlocks)
-			return none;
-		float lowest = std::numeric_limits<float>::max();
-		for (uint32_t by = by0; by <= by1; ++by) {
-			for (uint32_t bx = bx0; bx <= bx1; ++bx)
-				lowest = std::min(lowest, blockMin[static_cast<size_t>(by) * blockWidth + bx]);
-		}
-		return lowest;
 	}
 
 	float Bathymetry::Sample(float x, float y) const
@@ -942,9 +896,7 @@ namespace PBRWaterModel
 		return (fetchAt(s0) + (fetchAt(s1) - fetchAt(s0)) * ts) * 1000.0f;
 	}
 
-	// ========================================================================
 	// Snapshot queries
-	// ========================================================================
 
 	namespace
 	{
@@ -1077,56 +1029,54 @@ namespace PBRWaterModel
 			const double mainCycles = (p.phase + static_cast<double>(ray.phaseLag)) / TwoPi + static_cast<double>(ray.along);
 
 			// The sea's dominant waves: one train, whose higher harmonics are the whelps behind a weak bore's front.
-			{
-				const float omega = std::max(tracedOmega, 1e-3f);
-				const double cycles = mainCycles + static_cast<double>(ShoreWobble(p, coastX, coastY, static_cast<float>(p.phase), 0));
-				const double index = std::floor(cycles);
-				const float phase = static_cast<float>(cycles - index);
-				const float wavelength = static_cast<float>(TwoPi) / (omega * slowness);  // m
+			const float omega = std::max(tracedOmega, 1e-3f);
+			const double cycles = mainCycles + static_cast<double>(ShoreWobble(p, coastX, coastY, static_cast<float>(p.phase), 0));
+			const double index = std::floor(cycles);
+			const float phase = static_cast<float>(cycles - index);
+			const float wavelength = static_cast<float>(TwoPi) / (omega * slowness);  // m
 
-				// The depth the wave answers to, read where its breaking crest stands (ShoreField::crestDepth).
-				const float crestX = x + dirX * (phase - ShoreCrestReference) * wavelength * units;
-				const float crestY = y + dirY * (phase - ShoreCrestReference) * wavelength * units;
-				const float crestDepth = std::max(field.CrestDepthAt(crestX, crestY, t.depth), 0.05f);
-				const float deep = ShoreHeightRatio * t.deepHeight;
-				const float shoaled = deep * ShoreSet(p, coastX, coastY, static_cast<float>(index)) * ShoalingCoefficient(omega, crestDepth);
-				// An onshore wind makes the wave break earlier, an offshore wind later (ShoreWindBreaking).
-				const float breakerIndex = ShoreBreakerIndex(ray.slope, std::min(shoaled, ShoreBreakerLimit * crestDepth), static_cast<float>(TwoPi) / omega) * (1.0f - ShoreWindBreaking * ShoreOnshoreWind(t, dirX, dirY));
-				const float limit = breakerIndex * crestDepth;
-				const float stage = std::min(ShoreBreakerStage(shoaled / limit, ray.slope, breakerIndex, ShoreBreakerPlunging(ShoreBreakerIribarren(t, dirX, dirY))), 0.42f + 0.58f * t.beach);
-				const float height = ShoreBoreHeight(std::min(std::min(shoaled, limit), ShoreSteepestWave * wavelength), stage, shoaled / limit, ray.slope, breakerIndex, crestDepth);
-				const auto shape = GetShoreProfile().At(phase, stage);
+			// The depth the wave answers to, read where its breaking crest stands (ShoreField::crestDepth).
+			const float crestX = x + dirX * (phase - ShoreCrestReference) * wavelength * units;
+			const float crestY = y + dirY * (phase - ShoreCrestReference) * wavelength * units;
+			const float crestDepth = std::max(field.CrestDepthAt(crestX, crestY, t.depth), 0.05f);
+			const float deep = ShoreHeightRatio * t.deepHeight;
+			const float shoaled = deep * ShoreSet(p, coastX, coastY, static_cast<float>(index)) * ShoalingCoefficient(omega, crestDepth);
+			// An onshore wind makes the wave break earlier, an offshore wind later (ShoreWindBreaking).
+			const float breakerIndex = ShoreBreakerIndex(ray.slope, std::min(shoaled, ShoreBreakerLimit * crestDepth), static_cast<float>(TwoPi) / omega) * (1.0f - ShoreWindBreaking * ShoreOnshoreWind(t, dirX, dirY));
+			const float limit = breakerIndex * crestDepth;
+			const float stage = std::min(ShoreBreakerStage(shoaled / limit, ray.slope, breakerIndex, ShoreBreakerPlunging(ShoreBreakerIribarren(t, dirX, dirY))), 0.42f + 0.58f * t.beach);
+			const float height = ShoreBoreHeight(std::min(std::min(shoaled, limit), ShoreSteepestWave * wavelength), stage, shoaled / limit, ray.slope, breakerIndex, crestDepth);
+			const auto shape = GetShoreProfile().At(phase, stage);
 
-				// The whelps trail the front (or, before the wave breaks, the crest): see PBRWater::ShoreWaveAt.
-				float whelpUp = 0.0f, whelpDUp = 0.0f;
-				if (p.whelps > 0.0f && stage > 0.25f) {
-					const float anchor = ShoreCrestPhase(stage);
-					const float anchorX = x + dirX * (phase - anchor) * wavelength * units;
-					const float anchorY = y + dirY * (phase - anchor) * wavelength * units;
-					const float anchorDepth = std::max((t.waterZ - (bed.Contains(anchorX, anchorY) ? bed.Sample(anchorX, anchorY) : -1.0e9f)) / units, 0.05f);
-					const float amplitude = ShoreWhelpAmplitude(p, height, stage, anchorDepth, crestDepth);
-					const float spacing = std::clamp(8.0f * anchorDepth, wavelength / 24.0f, wavelength / 2.5f);  // m
-					const auto whelps = ShoreWhelps(phase, stage, amplitude, wavelength, spacing);
-					whelpUp = whelps[0];
-					whelpDUp = whelps[1];
-				}
-
-				const float forward = std::min(wavelength, ShoreForwardHeights * height);
-				const float localDepth = std::max(t.depth, 0.05f);
-				const float localShoaled = deep * ShoalingCoefficient(omega, localDepth);
-				const float localLimit = ShoreBreakerLimit * localDepth;
-				const float meanLevel = std::min(localShoaled, localLimit) * (0.5f - 0.28f * std::clamp(2.0f * localShoaled / (localShoaled + localLimit), 0.0f, 1.0f));
-
-				// A wave passes a fixed point in one period.
-				const float rate = std::max(p.rate, 1e-3f) / static_cast<float>(TwoPi);
-				const float scale = units * t.weight;
-				out.dx += dirX * shape.forward * forward * scale;
-				out.dy += dirY * shape.forward * forward * scale;
-				out.dz += (shape.up * height + whelpUp - meanLevel) * scale;
-				out.vx += dirX * shape.dForward * forward * rate * scale;
-				out.vy += dirY * shape.dForward * forward * rate * scale;
-				out.vz += (shape.dUp * height + whelpDUp) * rate * scale;
+			// The whelps trail the front (or, before the wave breaks, the crest): see PBRWater::ShoreWaveAt.
+			float whelpUp = 0.0f, whelpDUp = 0.0f;
+			if (p.whelps > 0.0f && stage > 0.25f) {
+				const float anchor = ShoreCrestPhase(stage);
+				const float anchorX = x + dirX * (phase - anchor) * wavelength * units;
+				const float anchorY = y + dirY * (phase - anchor) * wavelength * units;
+				const float anchorDepth = std::max((t.waterZ - (bed.Contains(anchorX, anchorY) ? bed.Sample(anchorX, anchorY) : -1.0e9f)) / units, 0.05f);
+				const float amplitude = ShoreWhelpAmplitude(p, height, stage, anchorDepth, crestDepth);
+				const float spacing = std::clamp(8.0f * anchorDepth, wavelength / 24.0f, wavelength / 2.5f);  // m
+				const auto whelps = ShoreWhelps(phase, stage, amplitude, wavelength, spacing);
+				whelpUp = whelps[0];
+				whelpDUp = whelps[1];
 			}
+
+			const float forward = std::min(wavelength, ShoreForwardHeights * height);
+			const float localDepth = std::max(t.depth, 0.05f);
+			const float localShoaled = deep * ShoalingCoefficient(omega, localDepth);
+			const float localLimit = ShoreBreakerLimit * localDepth;
+			const float meanLevel = std::min(localShoaled, localLimit) * (0.5f - 0.28f * std::clamp(2.0f * localShoaled / (localShoaled + localLimit), 0.0f, 1.0f));
+
+			// A wave passes a fixed point in one period.
+			const float rate = std::max(p.rate, 1e-3f) / static_cast<float>(TwoPi);
+			const float scale = units * t.weight;
+			out.dx += dirX * shape.forward * forward * scale;
+			out.dy += dirY * shape.forward * forward * scale;
+			out.dz += (shape.up * height + whelpUp - meanLevel) * scale;
+			out.vx += dirX * shape.dForward * forward * rate * scale;
+			out.vy += dirY * shape.dForward * forward * rate * scale;
+			out.vz += (shape.dUp * height + whelpDUp) * rate * scale;
 			return out;
 		}
 	}
@@ -1139,11 +1089,11 @@ namespace PBRWaterModel
 		if (shoreField && shorePrevious && shoreBlend < 1.0f) {
 			const auto previous = shorePrevious->At(x, y);
 			if (previous.weight > 0.0f) {
-				sample.travelTime = previous.travelTime + (sample.travelTime - previous.travelTime) * shoreBlend;
-				sample.phaseLag = previous.phaseLag + (sample.phaseLag - previous.phaseLag) * shoreBlend;
-				sample.distance = previous.distance + (sample.distance - previous.distance) * shoreBlend;
-				sample.along = previous.along + (sample.along - previous.along) * shoreBlend;
-				sample.weight = previous.weight + (sample.weight - previous.weight) * shoreBlend;
+				sample.travelTime = Mix(previous.travelTime, sample.travelTime, shoreBlend);
+				sample.phaseLag = Mix(previous.phaseLag, sample.phaseLag, shoreBlend);
+				sample.distance = Mix(previous.distance, sample.distance, shoreBlend);
+				sample.along = Mix(previous.along, sample.along, shoreBlend);
+				sample.weight = Mix(previous.weight, sample.weight, shoreBlend);
 			}
 		}
 		return sample;
@@ -1262,12 +1212,12 @@ namespace PBRWaterModel
 				SampleMirror(mirror1->grids[c], c, x, y, vertical, horizontal, b);
 			}
 			const float t = mirrorAlpha;
-			out.dx = a.dx + (b.dx - a.dx) * t;
-			out.dy = a.dy + (b.dy - a.dy) * t;
-			out.dz = a.dz + (b.dz - a.dz) * t;
-			out.vx = a.vx + (b.vx - a.vx) * t;
-			out.vy = a.vy + (b.vy - a.vy) * t;
-			out.vz = a.vz + (b.vz - a.vz) * t;
+			out.dx = Mix(a.dx, b.dx, t);
+			out.dy = Mix(a.dy, b.dy, t);
+			out.dz = Mix(a.dz, b.dz, t);
+			out.vx = Mix(a.vx, b.vx, t);
+			out.vy = Mix(a.vy, b.vy, t);
+			out.vz = Mix(a.vz, b.vz, t);
 		}
 		if (ctx.train.weight > 0.0f && shoreField && bathymetry) {
 			// The phase varies over a hull: travel times and directions are read at each point, the amplitude is the context's.
@@ -1321,9 +1271,7 @@ namespace PBRWaterModel
 		return out;
 	}
 
-	// ========================================================================
 	// Clock
-	// ========================================================================
 
 	void WaveClock::Advance(double dt, double x, double y, double z)
 	{
