@@ -2,7 +2,6 @@
 
 #include "Feature.h"
 #include "PBRWater/FloatingObjects.h"
-#include "PBRWater/FoamPattern.h"
 #include "PBRWater/KelvinWake.h"
 #include "PBRWater/OceanSimulation.h"
 #include "PBRWater/ProjectedGrid.h"
@@ -126,12 +125,10 @@ struct PBRWater : Feature
 		float DownwellingAttenuation = 1.0f;  ///< scales how fast light fades on its way down
 
 		// Foam: one coverage (the open sea's whitecaps, the breakers' white water, the surf simulation's) drawn with one pattern
-		bool EnableFoam = true;            ///< white water: the sea's, the breakers' and the surf's, in the pixel shader and the foam mips
-		float FoamAmount = 1.0f;           ///< multiplier on the foam the open sea's crests add, and on the shore's foam coverages (Foam1.z)
-		float FoamBias = 0.85f;            ///< the Jacobian below which the open sea foams; also scales the shore's foam (Foam1.z)
-		float FoamDecayRate = 0.0175f;     ///< the open sea's foam decays by exp(-rate) per 1/60 s
-		float FoamFadeDistance = 1000.0f;  ///< m: distance at which all foam has faded out
-		float FoamBubbleSize = 0.03f;      ///< m: the bubbles of the foam pattern (surf foam is a microfoam of centimetre bubbles)
+		bool EnableFoam = true;         ///< white water: the sea's, the breakers' and the surf's, in the pixel shader and the foam mips
+		float FoamAmount = 1.0f;        ///< multiplier on the foam the open sea's crests add, and on the shore's foam coverages (Foam1.z)
+		float FoamBias = 0.85f;         ///< the Jacobian below which the open sea foams; also scales the shore's foam (Foam1.z)
+		float FoamDecayRate = 0.0175f;  ///< the open sea's foam decays by exp(-rate) per 1/60 s
 
 		// Spray (SprayParticles)
 		bool EnableSpray = true;
@@ -263,14 +260,14 @@ struct PBRWater : Feature
 		float4 Noise0;                                // xy surface noise grid corner (absolute units), z 1 / extent (units), w baked this frame
 		float4 Tune3;                                 // x ripple horizontal displacement, y its clamp (texels), z shore train reach (waves), w unused
 		float4 Tune4;                                 // x shore wave height variation, y mean crest length (deep wavelengths), z detail normal strength calm, w gale
-		float4 Tune5;                                 // x point light emitter radius (units), y unused, z foam bubble size (m), w unused
+		float4 Tune5;                                 // x point light emitter radius (units), yzw unused
 		float4 Foam2;                                 // xy shore foam grid corner (absolute units), z 1 / extent, w enabled
 		float4 SunMap0;                               // xy wave heightfield centre (absolute units), z 1 / extent, w drawn this frame
 		float4 SunMap1;                               // x its reference level (absolute z), y height range either side (units), zw unused
 		float4 Swash1;                                // swash churn: x tallest lump (units), y share of the depth, z lump size (units), w boil speed
 		float4 Proj0;                                 // a projected grid's draw: x columns, y its level (absolute z), z cells listed, w its first vertex
 		float4 Proj1;                                 // the cells (SeaLevels): xy first cell, zw cells across
-		float4 Proj2;                                 // x its first cell, y its first patch, z a patch's cells across, w unused
+		float4 Proj2;                                 // the first grid's rectangle (NDC x from, to, y from, to) its density (GridDensity) is over
 		float4 WakeInfo;                              // x Kelvin wakes this frame
 		float4 Wake0[PBRWaterWake::MaxSources];       // per wake: xy absolute position (units), z k0 = g / U^2 (1/unit), w peak height (units)
 		float4 Wake1[PBRWaterWake::MaxSources];       // xy heading, zw unused
@@ -386,6 +383,7 @@ private:
 	static constexpr uint32_t WaterSamplerBase = 14;     ///< s14 (linear clamp) and s15 (ocean, anisotropic wrap)
 	static constexpr uint32_t SwashWetSlot = 104;        ///< t104, pixel stage: the swash's wet sand for Lighting (PBRWaterShore)
 	static constexpr uint32_t WaveHeightfieldSlot = 27;  ///< t27, pixel stage: the waves' heightfield (sunMapTexture)
+	static constexpr uint32_t GridDensitySlot = 24;      ///< t24, every stage: the first grid's warp density (ProjectedGrid::DensitySRV)
 	static constexpr uint32_t SurfaceNoiseSize = 128;    ///< texels per side of the surface noise bake
 
 	void UpdateFrameConstants();
@@ -450,20 +448,18 @@ private:
 	/** @brief Render thread: compiles the Skylighting occluder's vertex shader. */
 	void CompileOccluder();
 	/** @brief Render thread: uploads the foam texture once its bake (started in SetupResources) is done. */
-	void UpdateFoamTexture();
 	/** @brief Render thread: compiles the surface noise bake's compute shader. */
 	void CompileSurfaceNoise();
 	/** @brief Render thread: bakes this frame's surface noise around the camera (needs this frame's constants). */
 	void UpdateSurfaceNoise();
 
 	std::unique_ptr<ConstantBuffer> gpuBuffer;
-	std::unique_ptr<ConstantBuffer> flatDrawBuffer;                                          ///< for the engine's meshes (Tess0.x = 0)
-	std::unique_ptr<ConstantBuffer> offscreenDrawBuffer;                                     ///< for the draws of other views (reflections, cubemaps, the map) with CheapOffscreenWater: Tess0.x = 0 and the costly gates off
-	std::unique_ptr<ConstantBuffer> spacingDrawBuffer;                                       ///< the engine's meshes filtered to their vertex spacing (Draw0.x)
-	std::unique_ptr<ConstantBuffer> swallowDrawBuffer;                                       ///< for the engine's own draw of a mesh the grid draws instead (Tess0.x = 2: culled)
-	std::array<std::unique_ptr<ConstantBuffer>, ProjectedGrid::MaxLevels> gridDrawBuffers;   ///< per projected grid: its cells (Tess0.x = 6)
-	std::array<std::unique_ptr<ConstantBuffer>, ProjectedGrid::MaxLevels> patchDrawBuffers;  ///< and its breakers' patches (Tess0.x = 7)
-	std::unique_ptr<ConstantBuffer> deferredDrawBuffer;                                      ///< for the deferred surface's tiles of a grid (Tess0.x = 3)
+	std::unique_ptr<ConstantBuffer> flatDrawBuffer;                                         ///< for the engine's meshes (Tess0.x = 0)
+	std::unique_ptr<ConstantBuffer> offscreenDrawBuffer;                                    ///< for the draws of other views (reflections, cubemaps, the map) with CheapOffscreenWater: Tess0.x = 0 and the costly gates off
+	std::unique_ptr<ConstantBuffer> spacingDrawBuffer;                                      ///< the engine's meshes filtered to their vertex spacing (Draw0.x)
+	std::unique_ptr<ConstantBuffer> swallowDrawBuffer;                                      ///< for the engine's own draw of a mesh the grid draws instead (Tess0.x = 2: culled)
+	std::array<std::unique_ptr<ConstantBuffer>, ProjectedGrid::MaxLevels> gridDrawBuffers;  ///< per projected grid: its cells (Tess0.x = 6)
+	std::unique_ptr<ConstantBuffer> deferredDrawBuffer;                                     ///< for the deferred surface's tiles of a grid (Tess0.x = 3)
 
 	// The deferred surface (PBRWater/Deferred.hlsli): the stencil pass records each pixel of the grids' water, and the
 	// surface and point light passes shade those pixels once each instead of drawing the grids' small triangles again.
@@ -501,11 +497,6 @@ private:
 	std::vector<DeferredMesh> deferredMeshes;  ///< this frame's recorded meshes, by tag - 1
 	uint32_t deferredMeshesFrame = UINT32_MAX;
 	uint32_t deferredTilesFrame = UINT32_MAX;
-	// The shore train once per 2x2 pixels of the record (DeferredShoreCS): t46-t48 of the surface and point light passes.
-	std::unique_ptr<Texture2D> deferredShore[3];          ///< R32G32B32A32_UINT at half the record's size
-	winrt::com_ptr<ID3D11ComputeShader> deferredShoreCS;  ///< null when it failed to compile: the pixels evaluate the train
-	std::unique_ptr<ConstantBuffer> deferredShoreCB;
-	uint32_t deferredShoreFrame = UINT32_MAX;
 	// The surface's material (PBRWater/SurfaceMaterialCS.hlsl, Material.hlsli): the waves, shore train and foam coverage of every
 	// recorded pixel, evaluated once after the stencil pass, so the surface and point light passes' pixel shader (the
 	// SIE::ShaderCache::WaterShaderFlags::DeferredMaterial permutation) holds only the lighting.
@@ -532,8 +523,6 @@ private:
 	static constexpr UINT DeferredFarSlot = 49;        ///< the half-rate target in the upsampling's pixel stage (DeferredFar.hlsl t49)
 	/** @brief Render thread, DrawDeferredSurface: shades the slot's distant tiles at half rate and upsamples them; false to shade them at full rate. */
 	bool DrawDistantHalfRate(uint32_t slot, DeferredDrawCB data);
-	/** @brief Render thread, the first deferred surface draw of a frame: evaluates the shore train per 2x2 pixels of the record. */
-	void BakeDeferredShore(ID3D11ShaderResourceView* depthSRV);
 	/** @brief Render thread: (re)creates the stencil pass's records at the depth buffer's size; false when there is none. */
 	bool EnsureDeferredRecords();
 	/** @brief Render thread, RestoreDraw: draws the current grid in the stencil pass, recording its pixels. */
@@ -579,8 +568,6 @@ private:
 	uint32_t frameDataFrame = UINT32_MAX;
 
 	std::unique_ptr<Texture2D> fetchTexture;
-	std::unique_ptr<Texture2D> foamTexture;                  ///< t125: the baked foam pattern (FoamPattern.h)
-	std::future<std::vector<PBRWaterFoam::Level>> foamBake;  ///< its bake, on a worker at start-up
 	std::unique_ptr<Texture2D> noiseTexture;                 ///< t126: this frame's surface noise around the camera (SurfaceNoiseCS)
 	winrt::com_ptr<ID3D11ComputeShader> noiseCS;
 	uint32_t uploadedFetchGeneration = UINT32_MAX;

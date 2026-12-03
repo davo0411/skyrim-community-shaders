@@ -102,7 +102,7 @@ private:
 		float originX;
 		float originY;
 		float texelSize;
-		float dryRate;
+		float dryRate;  ///< ShoreSimCS: units/s the wet level sinks; SwashStepCS: FoamDt, the frame's time on its first step
 		float pad[4];
 	};
 	STATIC_ASSERT_ALIGNAS_16(SimCB);

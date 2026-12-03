@@ -308,6 +308,7 @@ namespace PBRWaterModel
 		std::vector<float> slope;     ///< beach slope (tan) at the waterline, carried out along the rays and up the beach
 		std::vector<float> exposure;  ///< 0..1 how open the water is to the swell (open water upwind along its direction)
 		std::vector<float> room;      ///< 0..1 room for the wave train: the water's width against the wavelength, and coherent fronts
+		std::vector<float> shelter;   ///< 0.12..1 the shore waves' height for how far open water reaches back along their arrival: small in coves and behind islets
 		/// The depth a wave whose crest stands here answers to (m): averaged along the crest, and never more than the
 		/// least it crossed on its way in from the sea, so a wave that has broken stays broken (0 up the beach).
 		std::vector<float> crestDepth;
@@ -335,6 +336,7 @@ namespace PBRWaterModel
 			float slope = 1.0f;
 			float exposure = 0.0f;
 			float room = 0.0f;
+			float shelter = 1.0f;
 			float weight = 0.0f;  ///< 0 outside the field (and fading out towards its border)
 		};
 		/** @brief Bilinear sample at absolute (x, y). */

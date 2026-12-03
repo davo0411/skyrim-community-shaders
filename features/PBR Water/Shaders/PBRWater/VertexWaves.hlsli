@@ -24,13 +24,12 @@ namespace PBRWater
 	 * @param river      1 on a river's mesh: the per-mesh bit (the stencil pass is compiled without FLOWMAP, so the vanilla define cannot say)
 	 * @param spacing    local vertex spacing (units) the waves are filtered to
 	 * @param motion     also work out last frame's surface (motion vectors)
-	 * @param lipSpacing the spacing a breaker's lip is filtered to (< 0: `spacing`; DisplaceSurface)
 	 */
-	VertexWaves EvaluateVertexWaves(float3 positionWS, float river, float spacing, bool motion, float lipSpacing = -1.0)
+	VertexWaves EvaluateVertexWaves(float3 positionWS, float river, float spacing, bool motion)
 	{
 		VertexWaves o;
 		o.river = river;
-		o.surface = DisplaceSurface(positionWS, river, spacing, motion, lipSpacing);
+		o.surface = DisplaceSurface(positionWS, river, spacing, motion);
 		return o;
 	}
 #endif

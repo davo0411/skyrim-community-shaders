@@ -23,8 +23,7 @@
 //               and attenuates the light reaching the foam and the water below; the crest glow reads its thickness.
 //   Wind      : micro-roughness from the local wind (Cox & Munk 1954): the lee of the upwind shore lies
 //               glassy and rain roughens the surface.
-//   Foam      : a coverage made where the waves break (PBRWater.hlsli) drawn with the baked foam texture
-//               (PBRWater/Foam.hlsli).
+//   Foam      : the open sea's and the shore's Jacobian coverages (PBRWater.hlsli), drawn plainly (PBRWater/Foam.hlsli).
 // ============================================================================
 
 namespace PBRWater
@@ -172,10 +171,6 @@ namespace PBRWater
 		return D * Vis * FresnelDielectric(VdotH, eta) * NdotL;
 	}
 
-	/// Size of the foam texture's tile (units): FoamPattern bakes PBRWaterFoam::BubblesPerTile large bubbles of 20 cm
-	/// across it, with bubbles 2.7 times smaller in the walls between them.
-	float FoamTile() { return Tune5.z * UnitsPerMetre * PBRWaterFoam::BubblesPerTile; }
-
 	// ------------------------------------------------------------------------
 	// Per-pixel surface
 	// ------------------------------------------------------------------------
@@ -201,6 +196,7 @@ namespace PBRWater
 		float detailScale;   // strength of the vanilla detail normal maps here (ApplyDetail)
 		float fetchRatio;    // FetchHeightRatio of the fetch here
 		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam)
+		float curl;          // 0..1 a breaker's curl shown here (WaveResult::curl): a thin sheet of water over the air in its tube
 		float crest;         // units above the still water the shore wave's crest stands here (ShoreTrain::crest)
 		float beach;         // 0..1 waves break on this shore (no surf or swash on rock faces and cliffs)
 		float breakStage;    // 0..1 how far the shore waves here have got with breaking (stirs up the bottom)
@@ -242,6 +238,7 @@ namespace PBRWater
 		{
 			waves.fftFoam = 0.0;
 			waves.breakerFoam = 0.0;
+			waves.aeration = 0.0;
 			waves.sheetFoam = 0.0;
 		}
 		o.ripple = 0.0;
@@ -265,10 +262,11 @@ namespace PBRWater
 		float windVariance = 0.5 * (WindMeanSquareSlope(wind) + RainMeanSquareSlope());
 		o.baseVariance = waves.slopeVariance + windVariance;
 		o.windSpeed = wind;
-		// The foam's coverages (PBRWater.hlsli), drawn together in Water.hlsl: the open sea's, the breakers' and the surf
-		// simulation's (swashFoam).
+		// The foam's coverages, drawn together in Water.hlsl: the open sea's and the shore's (breakerFoam: the breakers' now
+		// and what they and the bores have left on the water), both the Jacobian rule's (PBRWater::BiasedJacobian).
 		o.fftFoam = waves.fftFoam;
 		o.breakerFoam = waves.breakerFoam;
+		o.curl = saturate(waves.curl);
 		// The surf simulation per pixel (ComposeSurf): its sheet's edge is not linear across a triangle.
 		o.swashSurface = waves.sheetSurface;
 		o.swashDepth = waves.sheetDepth;
@@ -412,12 +410,13 @@ namespace PBRWater
 #endif
 
 #if defined(PBRW_DEBUG)
-	/// Anti-aliased triangle edges from the geometry shader barycentrics.
+	/// Anti-aliased triangle edges from the geometry shader barycentrics, about half a pixel wide: the projected grid's
+	/// cells are a few pixels across, and wider lines filled them in.
 	float WireframeMask(float3 barycentric)
 	{
 		float3 d = fwidth(barycentric);
-		float3 a = smoothstep(0.0, d * 1.5, barycentric);
-		return 1.0 - min(a.x, min(a.y, a.z));
+		float3 a = smoothstep(0.0, d * 0.6, barycentric);
+		return 0.8 * (1.0 - min(a.x, min(a.y, a.z)));
 	}
 #endif
 }

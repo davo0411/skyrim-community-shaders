@@ -2,12 +2,13 @@
 // PBR Water - what the shore waves bring the surf simulation each frame, and where they throw spray.
 //
 // For the surf simulation (SwashStepCS): the bed, how far the simulation takes the train's waves here and gives up its own
-// (PBRWater::SurfSharesAt), the train's level, the direction its waves travel in and the white water they carry. The
-// simulation carries its own foam with its water; outside it the breakers' white water travels with the train
-// (PBRWater::BreakerFoam), and nothing is left lying on the water once a wave has passed.
+// (PBRWater::SurfSharesAt), the train's level, the direction its waves travel in and the foam its breakers make. That is
+// the open sea's Jacobian rule (PBRWater::BreakerFoamGrowth) on the train's surface drawn over the texel, where the train
+// is the water; SwashStepCS accumulates it with the bores' own and carries it with the water.
 //
-// Output: Stage (x unused, yz the waves' direction of travel, w the white water they carry) and Prep (x bed (m above
-// the still water), y incoming share, z outgoing share, w the train's level (m above the still water)), and SpraySource.
+// Output: Stage (x unused, yz the waves' direction of travel, w the breakers' foam growth (PBRWater::BiasedJacobian))
+// and Prep (x bed (m above the still water), y incoming share, z outgoing share, w the train's level (m above the still
+// water)), and SpraySource.
 // ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
@@ -59,7 +60,7 @@ static const float SwashWall = 1000.0;
 		return;
 	}
 
-	PBRWater::SurfShares shares = PBRWater::SurfSharesAt(ctx);
+	PBRWater::SurfShares shares = PBRWater::SurfSharesAt(ctx, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
 	float trainLevel = 0.0;
 	float trainFoam = 0.0;
 	float4 spray = 0.0;
@@ -67,7 +68,7 @@ static const float SwashWall = 1000.0;
 	{
 		// Only its displacement is wanted (the lean below): no foam profile.
 		PBRWater::ShoreTrain train = PBRWater::ShoreWaves(positionWS, ctx, TexelSize, false, false);
-		// What the surf simulation takes: the train's surface and breaker foam where it is drawn over this texel. The
+		// What the surf simulation takes: the train's surface and breaker foam growth where it is drawn over this texel. The
 		// simulation is a height field on the ground and the train a surface displaced from its rest position: the
 		// water drawn over this texel rests behind it by the crest's forward lean, x + D(x) = X, solved by one
 		// fixed-point step x = X - D(x) (the lean changes slowly along the wave). A breaker's lip is drawn over the
@@ -76,7 +77,8 @@ static const float SwashWall = 1000.0;
 		[branch] if (any(abs(train.displacement.xy) > 0.01 * PBRWater::UnitsPerMetre))
 			drawnHere = PBRWater::ShoreWaves(float3(positionWS.xy - train.displacement.xy, positionWS.z), ctx, TexelSize, false, true);
 		trainLevel = drawnHere.displacement.z * PBRWater::MetresPerUnit;
-		trainFoam = drawnHere.foam;
+		// Where the simulation is the drawn water, its bores make the foam.
+		trainFoam = PBRWater::BreakerFoamGrowth(drawnHere) * (1.0 - shares.drawn);
 		// The spray the breaker throws here: the splash-up where its jet has landed, before the bore forms (the aerated,
 		// crushed water ahead of the old crest), and later the roller on the bore's front; both grow with the wave.
 		// Where the water is (the drawn surface over this texel), so the spray rides the crest that throws it.

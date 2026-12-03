@@ -68,29 +68,6 @@ bool PBRWater::EnsureDeferredRecords()
 		context->ClearRenderTargetView((*target)->rtv.get(), zero);
 	}
 
-	// The shore train per 2x2 pixels (DeferredShoreCS). Its shader failing to compile only costs the pixels the train.
-	if (!deferredShoreCS)
-		deferredShoreCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PBRWater\\DeferredShoreCS.hlsl", {}, "cs_5_0")));
-	{
-		D3D11_TEXTURE2D_DESC halfDesc = desc;
-		halfDesc.Width = (desc.Width + 1) / 2;
-		halfDesc.Height = (desc.Height + 1) / 2;
-		halfDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
-		halfDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		D3D11_SHADER_RESOURCE_VIEW_DESC halfSrv = srvDesc;
-		halfSrv.Format = halfDesc.Format;
-		D3D11_UNORDERED_ACCESS_VIEW_DESC halfUav{};
-		halfUav.Format = halfDesc.Format;
-		halfUav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		const char* names[3] = { "PBRWater::DeferredShore0", "PBRWater::DeferredShore1", "PBRWater::DeferredShore2" };
-		for (uint32_t i = 0; i < 3; ++i) {
-			deferredShore[i] = std::make_unique<Texture2D>(halfDesc, names[i]);
-			deferredShore[i]->CreateSRV(halfSrv);
-			deferredShore[i]->CreateUAV(halfUav);
-		}
-		deferredShoreFrame = UINT32_MAX;
-	}
-
 	// The surface's material (SurfaceMaterialCS): its shader failing to compile or the format not storing costs the
 	// pixel shader the split, not the water.
 	surfaceMaterial[0].reset();
@@ -289,7 +266,6 @@ void PBRWater::EndDeferredBatch()
 	if (batch.shading) {
 		ID3D11ShaderResourceView* nullSrvs[6] = {};
 		context->PSSetShaderResources(38, 5, nullSrvs);
-		context->PSSetShaderResources(46, 3, nullSrvs);
 		context->VSSetShaderResources(101, 1, nullSrvs);
 		ID3D11Buffer* nullCbs[3] = {};
 		context->PSSetConstantBuffers(8, 3, nullCbs);
@@ -409,40 +385,6 @@ void PBRWater::ClassifyDeferredTiles()
 	}
 }
 
-void PBRWater::BakeDeferredShore(ID3D11ShaderResourceView* depthSRV)
-{
-	PBRWaterProfiling::Scope pass("PBRWater::DeferredShore");
-	auto context = globals::d3d::context;
-	deferredShoreFrame = globals::state->frameCount;
-	struct alignas(16) ShoreCB
-	{
-		uint32_t width, height, halfWidth, halfHeight;
-	} shoreData{ deferredTags->desc.Width, deferredTags->desc.Height, deferredShore[0]->desc.Width, deferredShore[0]->desc.Height };
-	if (!deferredShoreCB)
-		deferredShoreCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ShoreCB>(), "PBRWater::DeferredShoreCB");
-	deferredShoreCB->Update(shoreData);
-
-	// The deferred draws' constants and views (the curl's spacing follows the grid: Tess0), this pass's own.
-	ID3D11Buffer* cbs[1] = { deferredShoreCB->CB() };
-	context->CSSetConstantBuffers(0, 1, cbs);
-	BindWaterCompute(deferredDrawBuffer->CB(), drawSRVs);
-	ID3D11ShaderResourceView* srvs[3] = { deferredTags->srv.get(), deferredWaves->srv.get(), depthSRV };
-	context->CSSetShaderResources(0, 3, srvs);
-	ID3D11UnorderedAccessView* uavs[3] = { deferredShore[0]->uav.get(), deferredShore[1]->uav.get(), deferredShore[2]->uav.get() };
-	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-	context->CSSetShader(deferredShoreCS.get(), nullptr, 0);
-	context->Dispatch((shoreData.halfWidth + 7) / 8, (shoreData.halfHeight + 7) / 8, 1);
-
-	UnbindWaterCompute();
-	ID3D11ShaderResourceView* nullSrvs[3] = {};
-	context->CSSetShaderResources(0, 3, nullSrvs);
-	ID3D11UnorderedAccessView* nullUavs[3] = {};
-	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
-}
-
 bool PBRWater::BakeSurfaceMaterial(ID3D11ShaderResourceView* depthSRV)
 {
 	if (surfaceMaterialFailed || !surfaceMaterialCS || !surfaceMaterial[0] || !surfaceMaterial[1])
@@ -454,27 +396,21 @@ bool PBRWater::BakeSurfaceMaterial(ID3D11ShaderResourceView* depthSRV)
 	const bool distant = settings.DistantHalfRate && !deferredFarFailed && deferredFar;
 	struct alignas(16) MaterialCB
 	{
-		uint32_t width, height, shoreBaked;
+		uint32_t width, height, unused;
 		float farDistance;
 		uint32_t tileList[4];
-	} materialData{ deferredTags->desc.Width, deferredTags->desc.Height, deferredShoreFrame == surfaceMaterialFrame ? 1u : 0u,
+	} materialData{ deferredTags->desc.Width, deferredTags->desc.Height, 0u,
 		distant ? settings.DistantHalfRateDistance * static_cast<float>(PBRWaterModel::UnitsPerMetre) : 0.0f, { DeferredLists * deferredMaxTiles, 0, 0, 0 } };
 	if (!surfaceMaterialCB)
 		surfaceMaterialCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<MaterialCB>(), "PBRWater::SurfaceMaterialCB");
 	surfaceMaterialCB->Update(materialData);
 
-	// As BakeDeferredShore: the deferred draws' constants and views, this pass's own, and the shore train it baked.
+	// The deferred draws' constants and views (the curl's spacing follows the grid: Tess0), this pass's own.
 	ID3D11Buffer* cbs[1] = { surfaceMaterialCB->CB() };
 	context->CSSetConstantBuffers(0, 1, cbs);
 	BindWaterCompute(deferredDrawBuffer->CB(), drawSRVs);
 	ID3D11ShaderResourceView* srvs[4] = { deferredTags->srv.get(), deferredWaves->srv.get(), depthSRV, deferredTiles->srv.get() };
 	context->CSSetShaderResources(0, 4, srvs);
-	ID3D11ShaderResourceView* shoreSrvs[3] = {};
-	if (materialData.shoreBaked) {
-		for (uint32_t i = 0; i < 3; ++i)
-			shoreSrvs[i] = deferredShore[i]->srv.get();
-	}
-	context->CSSetShaderResources(46, 3, shoreSrvs);
 	ID3D11UnorderedAccessView* uavs[2] = { surfaceMaterial[0]->uav.get(), surfaceMaterial[1]->uav.get() };
 	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 	context->CSSetShader(surfaceMaterialCS.get(), nullptr, 0);
@@ -484,7 +420,6 @@ bool PBRWater::BakeSurfaceMaterial(ID3D11ShaderResourceView* depthSRV)
 	UnbindWaterCompute();
 	ID3D11ShaderResourceView* nullSrvs[4] = {};
 	context->CSSetShaderResources(0, 4, nullSrvs);
-	context->CSSetShaderResources(46, 3, nullSrvs);
 	ID3D11UnorderedAccessView* nullUavs[2] = {};
 	context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 	ID3D11Buffer* nullCb = nullptr;
@@ -546,16 +481,8 @@ bool PBRWater::DrawDeferredSurface()
 		// Listed once a frame, with the depth bound read-only (DeferredTilesCS reads it to find the distant tiles).
 		if (deferredTilesFrame != frame)
 			ClassifyDeferredTiles();
-		if (deferredShoreFrame != frame && deferredShoreCS && frameData.Shore0.x > 0.5f)
-			BakeDeferredShore(depth.depthSRV);
 		ID3D11ShaderResourceView* srvs[5] = { deferredTags->srv.get(), deferredWaves->srv.get(), nullptr, deferredTexCoords->srv.get(), depth.depthSRV };
 		context->PSSetShaderResources(38, 5, srvs);
-		ID3D11ShaderResourceView* shoreSrvs[3] = {};
-		if (deferredShoreFrame == frame) {
-			for (uint32_t i = 0; i < 3; ++i)
-				shoreSrvs[i] = deferredShore[i]->srv.get();
-		}
-		context->PSSetShaderResources(46, 3, shoreSrvs);
 		ID3D11ShaderResourceView* tilesSrv = deferredTiles->srv.get();
 		context->VSSetShaderResources(101, 1, &tilesSrv);
 		batch.shading = true;
@@ -563,7 +490,7 @@ bool PBRWater::DrawDeferredSurface()
 	}
 
 	// The pixel shader that lights from the surface's material, once it is compiled and the material is evaluated (the
-	// first draw of the frame evaluates it, after the shore train and the stencil pass's last record): otherwise the draw's
+	// first draw of the frame evaluates it, after the stencil pass's last record): otherwise the draw's
 	// own pixel shader evaluates the waves for itself.
 	ID3D11PixelShader* materialPS = GetMaterialPixelShader();
 	if (materialPS && surfaceMaterialFrame != frame) {
@@ -597,7 +524,6 @@ bool PBRWater::DrawDeferredSurface()
 	DeferredDrawCB data;
 	data.tag[0] = slot + 1;
 	data.tag[1] = deferredMaxTiles;
-	data.tag[3] = deferredShoreFrame == frame ? 1u : 0u;
 	data.viewport = { std::max(viewport.Width, 1.0f), std::max(viewport.Height, 1.0f), 0.0f, 0.0f };
 	deferredCB->Update(data);
 	ID3D11Buffer* drawCb = deferredCB->CB();

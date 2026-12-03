@@ -32,13 +32,22 @@ namespace PBRWaterModel
 
 		/// One wave's height as a factor on the sea's: a group envelope times a Rayleigh draw per wave, varying along the
 		/// crest over the crest length. The factor on wave `index` running to the waterline point (x, y). Mirrors PBRWater::ShoreSet.
+		/// Two value-noise lattices turned against each other and the axes, averaged at one noise's contrast. Mirrors
+		/// ShoreWaves.hlsli ShoreSetNoise.
+		float ShoreSetNoise(float x, float y)
+		{
+			const float a = ValueNoise(0.8f * x - 0.6f * y, 0.6f * x + 0.8f * y);
+			const float b = ValueNoise(-0.28f * x - 0.96f * y + 19.7f, 0.96f * x - 0.28f * y + 19.7f);
+			return 0.5f + (a + b - 1.0f) * 0.70710678f;
+		}
+
 		float ShoreSet(const ShoreParams& p, float x, float y, float index)
 		{
 			const float crest = std::max(p.crestLength * p.deepLength, 1.0f);
-			const float group = ValueNoise(x / (3.0f * crest) + index * 0.13f, y / (3.0f * crest) + index * 0.07f);
+			const float group = std::clamp(ShoreSetNoise(x / (3.0f * crest) + index * 0.13f, y / (3.0f * crest) + index * 0.07f), 0.0f, 1.0f);
 			const float seedX = Hash12(index, 3.7f) * 61.0f;
 			const float seedY = Hash12(index, 11.3f) * 61.0f;
-			const float u = std::clamp(0.5f + 1.7f * (ValueNoise(x / crest + seedX, y / crest + seedY) - 0.5f), 0.03f, 0.97f);
+			const float u = std::clamp(0.5f + 1.7f * (ShoreSetNoise(x / crest + seedX, y / crest + seedY) - 0.5f), 0.03f, 0.97f);
 			const float rayleigh = std::sqrt(-std::log(1.0f - u)) * 1.128379f;
 			return std::clamp(1.0f + p.setVariation * ((0.6f + 0.8f * group) * rayleigh - 1.0f), 0.1f, ShoreSetCeiling);
 		}
@@ -970,13 +979,13 @@ namespace PBRWaterModel
 			return std::clamp(b - a * heightMetres / (static_cast<float>(G) * period * period), 0.6f, 1.2f);
 		}
 
-		/// A wave's stage from its shoaled height over its breaker limit: past the limit, by the distance it has travelled
+		/// A wave's stage from its shoaled height over its breaker limit (half its cube up to the limit): past it, by the distance it has travelled
 		/// since breaking (Galvin's plunge distance, shorter for spillers, then a half-length transition into the bore).
 		/// Mirrors PBRWater::ShoreBreakerStage.
 		float ShoreBreakerStage(float ratio, float slope, float index, float plunging)
 		{
 			if (ratio <= 1.0f)
-				return ratio / (1.0f + ratio);
+				return 0.5f * ratio * ratio * ratio;
 			const float m = std::clamp(slope, 0.01f, 0.3f);
 			const float depthShare = std::pow(ratio, -0.8f);
 			const float travelled = (1.0f - depthShare) / (index * m);
@@ -1082,7 +1091,7 @@ namespace PBRWaterModel
 				const double cycles = mainCycles + static_cast<double>(ShoreWobble(p, coastX, coastY, static_cast<float>(p.phase), 0));
 				const double index = std::floor(cycles);
 				const float phase = static_cast<float>(cycles - index);
-				const float wavelength = static_cast<float>(TwoPi) / (omega * slowness);  // m
+				const float wavelength = static_cast<float>(TwoPi) / (omega * std::max(slowness, omega / G));  // m, no longer than in deep water (as ShoreWaveAt)
 
 				// The depth the wave answers to, read where its breaking crest stands (ShoreField::crestDepth).
 				const float crestX = x + dirX * (phase - ShoreCrestReference) * wavelength * units;
@@ -1111,7 +1120,11 @@ namespace PBRWaterModel
 					whelpDUp = whelps[1];
 				}
 
-				const float forward = std::min(wavelength, ShoreForwardHeights * height);
+				// Held so the surface never folds over itself (FoldLimit of the distance along the travel). Mirrors
+				// ShoreWaves.hlsli ShoreWaveShape (exact sampling: the profile's own stretch).
+				constexpr float FoldLimit = 0.6f;
+				float forward = std::min(wavelength, ShoreForwardHeights * height);
+				forward *= std::min(1.0f, FoldLimit / std::max(std::abs(shape.dForward) * forward / std::max(wavelength, 1e-3f), 1e-4f));
 				const float localDepth = std::max(t.depth, 0.05f);
 				const float localShoaled = deep * ShoalingCoefficient(omega, localDepth);
 				const float localLimit = ShoreBreakerLimit * localDepth;
@@ -1217,9 +1230,14 @@ namespace PBRWaterModel
 				t.depth = depthMetres;
 				// The swell where this water is open to it, the wind sea as far as the fetch here (upwind open water) lets it
 				// grow (as PBRWater::BuildWaveContext).
-				const float swell = shore.swellHeight * ray.exposure;
-				const float wind = shore.windSeaHeight * ctx.fetchRatio;
-				t.deepHeight = std::sqrt(swell * swell + wind * wind) * static_cast<float>(MetresPerUnit);
+				// Each only onto the shores it travels towards, and no more than the open water behind lets through (as
+				// PBRWater::BuildWaveContext).
+				const float slowness = std::sqrt(ray.slownessX * ray.slownessX + ray.slownessY * ray.slownessY);
+				const float dirX = slowness > 1e-9f ? -ray.slownessX / slowness : std::cos(windDirection);
+				const float dirY = slowness > 1e-9f ? -ray.slownessY / slowness : std::sin(windDirection);
+				const float swell = shore.swellHeight * ray.exposure * Smoothstep(-0.3f, 0.5f, std::cos(shore.swellDirection) * dirX + std::sin(shore.swellDirection) * dirY);
+				const float wind = shore.windSeaHeight * ctx.fetchRatio * Smoothstep(-0.3f, 0.5f, std::cos(windDirection) * dirX + std::sin(windDirection) * dirY);
+				t.deepHeight = std::sqrt(swell * swell + wind * wind) * ray.shelter * static_cast<float>(MetresPerUnit);
 				t.waterZ = waterZ;
 				// Breaking or surging: the Iribarren number tan(beta) / sqrt(H0 / L0) of the waves that break here (Battjes
 				// 1974), the shore train's own height and period, as ctx.beach in the shader.

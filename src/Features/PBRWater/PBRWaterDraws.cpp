@@ -27,7 +27,7 @@ using namespace PBRWaterDetail;
 namespace
 {
 	/// The longest a river lattice's edge stands on screen, in grid cells (Grid Cell Size). Mirrors Water.hlsl RiverLatticePixels.
-	constexpr float RiverLatticeCells = 3.0f;
+	constexpr float RiverLatticeCells = 2.0f;
 
 	/// Other views' water (CheapOffscreenWater): no shore waves, surf, foam, sediment, subsurface, point lights, ripples or
 	/// wave shadows. They see it small or blurred.
@@ -241,11 +241,8 @@ void PBRWater::UploadDrawConstants()
 		GpuData gridData = drawData;
 		gridData.Proj0 = { static_cast<float>(grid.columns), grid.z, 1.0f, static_cast<float>(grid.firstVertex) };
 		gridData.Proj1 = projectedGrid.CellsMapping();
-		gridData.Proj2 = { static_cast<float>(grid.firstCell), static_cast<float>(grid.firstPatch), static_cast<float>(grid.subdivision), 0.0f };
 		gridData.Tess0.x = 6.0f;
 		gridDrawBuffers[slot]->Update(gridData);
-		gridData.Tess0.x = 7.0f;
-		patchDrawBuffers[slot]->Update(gridData);
 	}
 	drawData.Tess0.x = 0.0f;
 	flatDrawBuffer->Update(drawData);
@@ -273,6 +270,10 @@ void PBRWater::BindDrawResources()
 	// The waves' heightfield is the pixel stage's alone, in a slot nothing else uses.
 	ID3D11ShaderResourceView* heightfield = d.SunMap0.w > 0.5f && sunMapTexture ? sunMapTexture->srv.get() : nullptr;
 	context->PSSetShaderResources(WaveHeightfieldSlot, 1, &heightfield);
+	// The first grid's warp density (PBRWater.hlsli GridDensity): the spacing the grid's vertices and pixels agree on.
+	ID3D11ShaderResourceView* gridDensity = projectedGrid.DensitySRV();
+	context->VSSetShaderResources(GridDensitySlot, 1, &gridDensity);
+	context->PSSetShaderResources(GridDensitySlot, 1, &gridDensity);
 	boundVertexCb = nullptr;
 	boundPixelCb = nullptr;
 	boundRiverCb = nullptr;
@@ -364,10 +365,6 @@ void PBRWater::DrawGrid(uint32_t slot)
 	context->VSSetConstantBuffers(7, 1, &cb);
 	context->PSSetConstantBuffers(7, 1, &cb);
 	projectedGrid.DrawCells(slot);
-	cb = patchDrawBuffers[slot]->CB();
-	context->VSSetConstantBuffers(7, 1, &cb);
-	context->PSSetConstantBuffers(7, 1, &cb);
-	projectedGrid.DrawPatches(slot);
 	ID3D11ShaderResourceView* none = nullptr;
 	context->PSSetShaderResources(SeaLevelsSlot, 1, &none);
 	++drawStats.computeDraws;

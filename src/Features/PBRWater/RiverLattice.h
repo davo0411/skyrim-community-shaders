@@ -23,7 +23,7 @@
 class RiverLattice
 {
 public:
-	static constexpr uint32_t Levels = 5;  ///< the levels: 1, 2, 4, 8, 16 cuts a side; Water.hlsl RiverLatticeVertex
+	static constexpr uint32_t Levels = 7;  ///< the levels: 1, 2, 4 ... 64 cuts a side (the engine's triangles are metres long: 16 left a river mouth's breakers on 1.5 m cells close up); Water.hlsl RiverLatticeVertex
 
 	/** @brief Creates the lattices' index buffers and the vertex stage's constants (b8, Water.hlsl PBRWRiver). */
 	void Setup();

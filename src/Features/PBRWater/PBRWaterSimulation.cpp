@@ -76,6 +76,8 @@ void PBRWater::UpdateTessellation()
 	gp.maxDistance = GridMaxDistance;
 	projectedGrid.Build(gp, globals::state->frameCount);
 	UnbindWaterCompute();
+	// The draws' spacing follows this frame's warp (GridSpacing).
+	frameData.Proj2 = projectedGrid.WarpRange();
 }
 
 void PBRWater::UpdateShoreTextures()
@@ -105,7 +107,7 @@ PBRWater::ShoreTextures PBRWater::UploadShoreField(std::shared_ptr<const PBRWate
 	// packed here.
 	std::shared_ptr<PBRWaterModel::ShoreField> packed;
 	const PBRWaterModel::ShoreField* source = field.get();
-	if (field->gpuTimes.size() != count * 4 || field->gpuRays.size() != count * 4 || field->gpuRoom.size() != count * 2) {
+	if (field->gpuTimes.size() != count * 4 || field->gpuRays.size() != count * 4 || field->gpuRoom.size() != count * 4) {
 		packed = std::make_shared<PBRWaterModel::ShoreField>(*field);
 		packed->PackForGpu();
 		source = packed.get();
@@ -140,7 +142,7 @@ PBRWater::ShoreTextures PBRWater::UploadShoreField(std::shared_ptr<const PBRWate
 	};
 	result.times = create(DXGI_FORMAT_R32G32B32A32_FLOAT, times, static_cast<UINT>(field->width * 4 * sizeof(float)), "PBRWater::ShoreTimes");
 	result.rays = create(DXGI_FORMAT_R16G16B16A16_FLOAT, rays, static_cast<UINT>(field->width * 4 * sizeof(uint16_t)), "PBRWater::ShoreRays");
-	result.room = create(DXGI_FORMAT_R16G16_FLOAT, room, static_cast<UINT>(field->width * 2 * sizeof(uint16_t)), "PBRWater::ShoreRoom");
+	result.room = create(DXGI_FORMAT_R16G16B16A16_FLOAT, room, static_cast<UINT>(field->width * 4 * sizeof(uint16_t)), "PBRWater::ShoreRoom");
 	if (result.times && result.rays && result.room)
 		result.field = std::move(field);
 	else
@@ -374,7 +376,7 @@ void PBRWater::GatherWaterSRVs(const GpuData& d, ID3D11ShaderResourceView* (&srv
 	srvs[12] = shore && d.Shore0.y < 1.0f && previousShoreTextures.field ? previousShoreTextures.times->srv.get() : nullptr;
 	srvs[13] = shore && d.Swash0.w > 0.5f ? swash.GetWetSRV() : nullptr;
 	srvs[14] = shore ? shoreTextures.room->srv.get() : nullptr;
-	srvs[15] = foamTexture ? foamTexture->srv.get() : nullptr;
+	srvs[15] = nullptr;  // t95, free
 	srvs[16] = d.Noise0.w > 0.5f && noiseTexture ? noiseTexture->srv.get() : nullptr;
 	srvs[17] = shore && d.Foam2.w > 0.5f ? swash.GetFoamSRV() : nullptr;
 }
@@ -396,6 +398,8 @@ void PBRWater::BindWaterCompute(ID3D11Buffer* constants, ID3D11ShaderResourceVie
 	ID3D11Buffer* frameBuffer = *globals::game::perFrame.get();
 	context->CSSetConstantBuffers(12, 1, &frameBuffer);
 	context->CSSetShaderResources(WaterSRVBase, WaterSRVCount, srvs);
+	ID3D11ShaderResourceView* gridDensity = projectedGrid.DensitySRV();
+	context->CSSetShaderResources(GridDensitySlot, 1, &gridDensity);
 	ID3D11SamplerState* samplers[2] = { linearClampSampler.get(), oceanSampler.get() };
 	context->CSSetSamplers(WaterSamplerBase, 2, samplers);
 }
@@ -405,6 +409,7 @@ void PBRWater::UnbindWaterCompute()
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSrvs[WaterSRVCount] = {};
 	context->CSSetShaderResources(WaterSRVBase, WaterSRVCount, nullSrvs);
+	context->CSSetShaderResources(GridDensitySlot, 1, nullSrvs);
 	ID3D11Buffer* nullCb = nullptr;
 	context->CSSetConstantBuffers(7, 1, &nullCb);
 	ID3D11SamplerState* nullSamplers[2] = {};

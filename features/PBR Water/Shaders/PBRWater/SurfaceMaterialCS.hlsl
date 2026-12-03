@@ -1,14 +1,14 @@
 // ============================================================================ PBR Water - the deferred surface's
 // material (PBRWater::BakeSurfaceMaterial).
 //
-// After the stencil pass and DeferredShoreCS this pass evaluates the waves, shore train and foam coverage once for
-// every recorded pixel (PBRWater::EvaluateSurface), rebuilding each from its record as PBRWaterDeferred::Resolve does,
-// and writes the material (Material.hlsli). The lighting pixel shader (Water.hlsl, PBRW_MATERIAL) reads it back and
+// After the stencil pass this pass evaluates the waves, shore train and foam coverage once for every recorded pixel
+// (PBRWater::EvaluateSurface), rebuilding each from its record as PBRWaterDeferred::Resolve does, and writes the
+// material (Material.hlsli). The lighting pixel shader (Water.hlsl, PBRW_MATERIAL) reads it back and
 // holds none of that code, which keeps its register pressure and occupancy in check.
 //
 // A compute shader has no screen derivatives: the pixel's footprint on the water and the cascades' texture-coordinate
-// derivatives come from the rays through the neighbouring pixels met with the horizontal plane of the undisplaced point
-// (as DeferredShoreCS does the footprint). ============================================================================
+// derivatives come from the rays through the neighbouring pixels met with the horizontal plane of the undisplaced point.
+// ============================================================================
 
 #define PBRW_MATERIAL_CS
 
@@ -16,29 +16,12 @@
 #include "Common/FrameBuffer.hlsli"
 #include "PBRWater/DeferredCommon.hlsli"
 
-// The tile's baked shore blocks (DeferredShoreCS, one a 2x2 pixels), with one more around it for the bilinear blend: read
-// once per tile into group-shared memory (PBRWater.hlsli BakedShoreTrain reads them there, PBRW_BAKED_SHORE_SHARED).
-#define PBRW_BAKED_SHORE_SHARED
-#define PBRW_SHARED_SHORE_SPAN (PBRWATER_DEFERRED_TILE / 2 + 2)
-groupshared uint4 SharedShore0[PBRW_SHARED_SHORE_SPAN * PBRW_SHARED_SHORE_SPAN];
-groupshared uint4 SharedShore1[PBRW_SHARED_SHORE_SPAN * PBRW_SHARED_SHORE_SPAN];
-groupshared uint4 SharedShore2[PBRW_SHARED_SHORE_SPAN * PBRW_SHARED_SHORE_SPAN];
-static int2 SharedShoreOrigin = 0;  // the block at SharedShore*[0]
-uint SharedShoreIndex(int2 block)
-{
-	int2 k = clamp(block - SharedShoreOrigin, 0, PBRW_SHARED_SHORE_SPAN - 1);
-	return k.y * PBRW_SHARED_SHORE_SPAN + k.x;
-}
-uint4 SharedShoreLoad0(int2 block) { return SharedShore0[SharedShoreIndex(block)]; }
-uint4 SharedShoreLoad1(int2 block) { return SharedShore1[SharedShoreIndex(block)]; }
-uint4 SharedShoreLoad2(int2 block) { return SharedShore2[SharedShoreIndex(block)]; }
-
 #include "PBRWater/Material.hlsli"
 
 cbuffer SurfaceMaterialCB : register(b0)
 {
 	uint2 Size;         // the record's size (pixels)
-	uint ShoreBaked;    // the shore train is baked this frame (DeferredShoreCS)
+	uint Unused;
 	float FarDistance;  // camera distance beyond which a tile is shaded at half rate (units; DeferredTilesCS); 0: none is
 	uint4 TileList;     // x where DeferredTilesCS's list of every tile with water starts in WaterTiles
 };
@@ -67,17 +50,6 @@ bool RecordedWater(int2 px, out float depth)
 	uint2 id = group * PBRWATER_DEFERRED_TILE + local.xy;
 	if (gi == 0)
 		Nearest = 0x7F7FFFFF;
-	// Its baked shore blocks: the pixels' bilinear blend reaches one block past the tile's own on each side.
-	SharedShoreOrigin = int2(group.xy) * (PBRWATER_DEFERRED_TILE / 2) - 1;
-	[branch] if (ShoreBaked != 0 && gi < PBRW_SHARED_SHORE_SPAN * PBRW_SHARED_SHORE_SPAN)
-	{
-		uint width, height;
-		PBRWater::BakedShore0.GetDimensions(width, height);
-		int2 c = clamp(SharedShoreOrigin + int2(gi % PBRW_SHARED_SHORE_SPAN, gi / PBRW_SHARED_SHORE_SPAN), 0, int2(width, height) - 1);
-		SharedShore0[gi] = PBRWater::BakedShore0.Load(int3(c, 0));
-		SharedShore1[gi] = PBRWater::BakedShore1.Load(int3(c, 0));
-		SharedShore2[gi] = PBRWater::BakedShore2.Load(int3(c, 0));
-	}
 	GroupMemoryBarrierWithGroupSync();
 	int2 px = int2(id.xy);
 	float depth = 1.0;
@@ -121,10 +93,6 @@ bool RecordedWater(int2 px, out float depth)
 	}
 	PBRWater::PositionDdx = dx.xy;
 	PBRWater::PositionDdy = dy.xy;
-
-	PBRWater::BakedShoreActive = ShoreBaked != 0;
-	PBRWater::BakedShorePixel = px;
-	PBRWater::BakedShoreDistance = max(length(displaced), 1.0);
 
 	PBRWater::SurfaceShading surface = PBRWater::EvaluateSurface(float4(undisplaced, 0.0), footprint);
 	uint4 a;

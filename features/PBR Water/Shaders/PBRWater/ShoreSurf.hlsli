@@ -40,8 +40,8 @@ namespace PBRWater
 		float drawn;     // 0..1 share of the simulation in the drawn surface
 	};
 
-	/// The shares at the context's point: a function of the place only (the depth and the sea arriving there).
-	SurfShares SurfSharesAt(WaveContext ctx)
+	/// The shares at the context's point, absolute `absXY`: a function of the place only (the depth and the sea arriving there).
+	SurfShares SurfSharesAt(WaveContext ctx, float2 absXY)
 	{
 		SurfShares o;
 		// Up the beach the simulation is all the water there is.
@@ -53,7 +53,12 @@ namespace PBRWater
 			float ratio = ShoreBreakRatio(ctx.shoreHeight * ctx.damping * MetresPerUnit, ctx.depth * MetresPerUnit);
 			o.incoming = 1.0 - smoothstep(SurfHandOver.x, SurfHandOver.y, ratio);
 			o.outgoing = 1.0 - smoothstep(1.0, SurfHandOver.x, ratio);
-			o.drawn = smoothstep(SurfHandOver.x, SurfHandOver.z, ratio);
+			// The drawn surface passes over a wider band whose place wanders along the coast (tens of metres) and, more
+			// finely, drifts with time (metres, over tens of seconds), so the swash does not begin on one depth contour.
+			// It starts where the simulation is still held to the train's waves (they agree there) and is whole well
+			// inshore of where it runs free.
+			float wander = lerp(0.7, 1.4, ValueNoise(absXY / 2400.0 + 3.1)) * lerp(0.75, 1.3, ValueNoise(absXY / 450.0 + 0.04 * Shore2.x + 7.7));
+			o.drawn = smoothstep(0.85 * SurfHandOver.x, 1.3 * SurfHandOver.z, ratio * wander);
 		}
 		return o;
 	}
@@ -91,6 +96,49 @@ namespace PBRWater
 	{
 		uv = (absXY - Foam2.xy) * Foam2.z;
 		return Foam2.w > 0.5 && all(uv > 0.0) && all(uv < 1.0);
+	}
+
+	/// The shore's foam (SwashStepCS) at absolute `absXY`, 0..1, fading out over the grid's border; 0 outside it.
+	float ShoreFoamField(float2 absXY)
+	{
+		float2 uv;
+		[branch] if (!ShoreGridUV(absXY, uv)) return 0.0;
+		return saturate(SurfSample(uv).w) * BorderFade(uv);
+	}
+
+	/**
+	 * The shore's foam laid out at the pixel's scale: the grid's 17 to 34 cm cells only say how much foam there is, so
+	 * it is placed by the Jacobian of tiny ripples riding the swash (7 to 30 cm), the sea's own foam rule at that
+	 * scale: the more foam, the less compressed a ripple needs to be to carry it. Ripples shorter than the pixel's
+	 * footprint drop out and the coverage stands for them (a mip of the lace, not a fade).
+	 * @return x foam 0..1, yz the ripples' slope (units/unit) where they show
+	 */
+	float3 ShoreFoamDetail(float2 absXY, float coverage, float footprint)
+	{
+		static const float4 RippleMetres = float4(0.31, 0.19, 0.12, 0.075);
+		static const float4 RippleAngle = float4(0.4, 2.3, 4.1, 5.6);
+		static const float RippleSteepness = 0.42;
+		float3 c = 0.0;  // dDx/dx, dDy/dy, dDx/dy
+		float2 slope = 0.0;
+		float detail = 0.0;
+		[unroll] for (uint i = 0; i < 4; i++)
+		{
+			float lambda = RippleMetres[i] * UnitsPerMetre;
+			float lod = smoothstep(0.5 * lambda, 0.2 * lambda, footprint);
+			float2 d = float2(cos(RippleAngle[i]), sin(RippleAngle[i]));
+			float k = Math::TAU / lambda;
+			float omega = sqrt(GravityMetres * Math::TAU / RippleMetres[i]);
+			float phase = k * dot(d, absXY) - omega * Shore2.x + 6.0 * Hash12(float2(i, 1.3));
+			float q = RippleSteepness * lod * sin(phase);
+			c -= q * float3(d.x * d.x, d.y * d.y, d.x * d.y);
+			slope -= 0.25 * q * d;
+			detail = max(detail, lod);
+		}
+		float jacobian = (1.0 + c.x) * (1.0 + c.y) - c.z * c.z;
+		// Even the thickest white water keeps holes: at full coverage the ripples' stretched half stays clear.
+		float threshold = lerp(-0.5, 1.15, saturate(coverage));
+		float lace = (coverage > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(threshold - 0.12, threshold + 0.12, jacobian));
+		return float3(lerp(saturate(coverage), lace, detail), slope);
 	}
 
 	/// The surf simulation at a point (SampleSurf).
@@ -192,7 +240,10 @@ namespace PBRWater
 		float2 uv;
 		[branch] if (ctx.hasTerrain > 0.5 && ShoreGridUV(absXY, uv))
 		{
-			float drawn = SurfSharesAt(ctx).drawn;
+			float drawn = SurfSharesAt(ctx, absXY).drawn;
+			// A wave still crashing keeps its own surface: the simulation takes it once its bore has formed, so the crash
+			// plays out instead of turning into swash where it stands.
+			drawn *= 1.0 - 0.85 * saturate(train.impact - train.bore);
 			[branch] if (drawn > 0.0)
 			{
 				SurfSheet sheet = SampleSurf(absXY + (1.0 - drawn) * train.displacement.xy, pixel, spacing);
@@ -202,7 +253,10 @@ namespace PBRWater
 				// water and what it drains is bare sand.
 				float inner = SurfInner(drawn);
 				train.seaHold = 1.0 - inner;
-				float belowSea = (1.0 - smoothstep(-0.05 * UnitsPerMetre, 0.0, ctx.elevation)) * (inner < 0.5 ? 1.0 : 0.0);
+				// The sea holds only below a draw-down that follows the train's troughs and wanders along the coast and in
+				// time, so between swashes the backwash bares sand under the still water instead of stopping on one line.
+				float drawDown = max(-train.rawHeight, 0.0) + 0.3 * UnitsPerMetre * ValueNoise(absXY / 700.0 + 0.05 * Shore2.x + 1.7);
+				float belowSea = (1.0 - smoothstep(-0.05 * UnitsPerMetre - drawDown, -drawDown, ctx.elevation)) * (inner < 0.5 ? 1.0 : 0.0);
 				drawn *= lerp(1.0, smoothstep(0.0, 2.0 * SwashMinDepth, sheet.depth), belowSea);
 				float keep = 1.0 - drawn;
 				// Dry: no water for the pixels; the geometry keeps the train's height and DisplaceSurface lays it on
@@ -213,11 +267,13 @@ namespace PBRWater
 				train.previousDisplacement = float3(train.previousDisplacement.xy * keep, lerp(train.previousDisplacement.z, surface, drawn));
 				train.slope = lerp(train.slope, sheet.slope, drawn);
 				train.compression *= keep;
-				// The train's white water gives way with its surface: the simulation carries its own.
-				train.foam *= keep;
-				train.bore *= keep;
-				train.aeration *= keep;
-				train.impact *= keep;
+				// The train's white water rides on into the simulation's water and gives way only where the simulation is
+				// all of it, which by then carries the bore's foam itself.
+				float whiteKeep = 1.0 - drawn * drawn;
+				train.foam *= whiteKeep;
+				train.bore *= whiteKeep;
+				train.aeration *= whiteKeep;
+				train.impact *= whiteKeep;
 				train.clearFace *= keep;
 				train.crest = lerp(train.crest, max(sheet.surface, 0.0), drawn);
 				train.surf = drawn;

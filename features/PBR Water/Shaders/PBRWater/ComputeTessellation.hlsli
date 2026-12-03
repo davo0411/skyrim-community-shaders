@@ -12,7 +12,7 @@ namespace PBRWaterTess
 	struct Vertex
 	{
 		float3 position;  // camera-relative position (Water.hlsl GridVertexFrom brings it into the draw's model space)
-		float river;      // a cell's first corner: 1 where a breaker's patch draws the cell (ProjectedGridCS FlagCS)
+		float river;      // the ground's height above the displaced surface (ProjectedGridCS Evaluate, for FlagCS); the vertex shader clears it
 		float3 current;   // world-space displacement now (SurfaceDisplacement::current)
 		float texCoordX;
 		float3 previous;  // and last frame (motion vectors)

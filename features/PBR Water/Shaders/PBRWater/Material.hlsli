@@ -23,14 +23,14 @@
 //   A.z  height 16 | elevation 16            water surface and bed above the still water (units), half floats
 //   A.w  swash 16 | share 8 | swashFoam 8    the surf simulation's surface (half float, below -60000 where it is not the
 //                                            water), its share of the surface and its foam, unorm
-//   B.x  foam 8 | unused 16 | crest 8
+//   B.x  foam 8 | breaker foam 8 | curl 8 | crest 8
 //          foam      0..1 the open sea's and the breakers' foam coverage, unorm
 //          crest     units above the still water the shore wave's crest stands, 0 or log2 over 0.002..16 m
 //   B.y  ripple.x 12 | ripple.y 12 | depth 8    the ripples' slope (signed, +-1), the water's depth, 0 or log2 over 0.01..1000 m
 //
 // Approximations against the inline evaluation: the quantisation above; the pixel's footprint and the cascades' screen
 // derivatives come from the rays through the neighbouring pixels met with the plane of the undisplaced point (as
-// DeferredShoreCS does); and the sea's and breakers' foam coverages are kept as their maximum.
+// SurfaceMaterialCS does); and the sea's and breakers' foam coverages are kept as their maximum.
 // ============================================================================
 
 namespace PBRWaterMaterial
@@ -98,7 +98,7 @@ namespace PBRWaterMaterial
 		a.y = LogCode(s.baseVariance, exp2(VarianceMin), exp2(VarianceMax)) | (PackUnorm8(s.detailScale * 0.5) << 8) | (PackUnorm8(s.fetchRatio) << 16) | (PackUnorm8(s.breakStage) << 24);
 		a.z = Half(s.height) | (Half(elevation) << 16);
 		a.w = Half(swash) | (PackUnorm8(s.simShare) << 16) | (PackUnorm8(s.swashFoam) << 24);
-		b.x = PackUnorm8(max(saturate(s.fftFoam), s.breakerFoam)) | (LogCode(s.crest * PBRWater::MetresPerUnit, CrestMinMetres, CrestMaxMetres) << 24);
+		b.x = PackUnorm8(s.fftFoam) | (PackUnorm8(s.breakerFoam) << 8) | (PackUnorm8(s.curl) << 16) | (LogCode(s.crest * PBRWater::MetresPerUnit, CrestMinMetres, CrestMaxMetres) << 24);
 		b.y = PackSigned12(s.ripple.x) | (PackSigned12(s.ripple.y) << 12) | (LogCode(s.depth * PBRWater::MetresPerUnit, DepthMinMetres, DepthMaxMetres) << 24);
 	}
 
@@ -121,10 +121,11 @@ namespace PBRWaterMaterial
 		return s;
 	}
 
-	/// The shore wave's crest and the water's height at the pixel.
+	/// The shore wave's crest and curl and the water's height at the pixel.
 	void DecodeCrest(Words w, inout PBRWater::SurfaceShading s)
 	{
 		s.crest = LogValue(w.b.x >> 24, CrestMinMetres, CrestMaxMetres) * PBRWater::UnitsPerMetre;
+		s.curl = UnpackUnorm8(w.b.x >> 16);
 		s.height = f16tof32(w.a.z & 0xFFFF);
 	}
 
@@ -136,7 +137,7 @@ namespace PBRWaterMaterial
 		s.breakStage = UnpackUnorm8(w.a.y >> 24);
 	}
 
-	/// The bed and the foam coverages: fftFoam holds the sea's and the breakers' (breakerFoam 0).
+	/// The bed and the foam coverages: the sea's and the shore's.
 	void DecodeFoam(Words w, inout PBRWater::SurfaceShading s)
 	{
 		s.elevation = f16tof32(w.a.z >> 16);
@@ -148,7 +149,7 @@ namespace PBRWaterMaterial
 		s.simShare = UnpackUnorm8(w.a.w >> 16);
 		s.swashFoam = UnpackUnorm8(w.a.w >> 24);
 		s.fftFoam = UnpackUnorm8(w.b.x);
-		s.breakerFoam = 0.0;
+		s.breakerFoam = UnpackUnorm8(w.b.x >> 8);
 	}
 }
 
