@@ -49,8 +49,7 @@ struct PBRWater : Feature
 
 	/**
 	 * @brief User settings. Physics (gravity, the index of refraction, JONSWAP, Miche and McCowan limits, the foam's
-	 *   measured
-	 * albedo...) stays in the code; everything here is a guess, an artistic scale or a quality knob. Lengths are metres
+	 * measured albedo...) stays in the code; everything here is a guess, an artistic scale or a quality knob. Lengths are metres
 	 * unless the comment says units (1 m = 70 units).
 	 */
 	struct Settings
@@ -341,11 +340,6 @@ struct PBRWater : Feature
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	/**
-	 * The engine's "camera under water" setter. Besides TESWaterSystem::playerUnderwater it writes a global copy, from
-	 * which every water shader property takes its kUnderwater flag (the underwater technique). The engine also calls it
-	 * from the player, so the camera's own position against the displaced surface decides (UpdateCameraWater).
-	 */
 	/** @brief Trims or skips the engine's water reflection cubemap render (Settings::EngineReflections). */
 	struct TESWaterReflections_UpdateActor
 	{
@@ -355,6 +349,11 @@ struct PBRWater : Feature
 	/** @brief The engine reflection mode in effect: the setting, limited by what the other features need from the cubemap. */
 	int EffectiveEngineReflections() const;
 
+	/**
+	 * The engine's "camera under water" setter. Besides TESWaterSystem::playerUnderwater it writes a global copy, from
+	 * which every water shader property takes its kUnderwater flag (the underwater technique). The engine also calls it
+	 * from the player, so the camera's own position against the displaced surface decides (UpdateCameraWater).
+	 */
 	struct TESWaterSystem_SetUnderwater
 	{
 		static void thunk(RE::TESWaterSystem* waterSystem, bool underwater, float height);
@@ -446,7 +445,6 @@ private:
 	void UpdateCameraWater(const PBRWaterModel::WaveSnapshot& snapshot, bool exterior);
 	/** @brief Render thread, before the world is drawn: applies the main thread's camera-under-water state again. */
 	void ApplyCameraWater();
-	/** @brief Render thread: puts back the samplers SetupDraw replaced. */
 	/** @brief Render thread: compiles the Skylighting occluder's vertex shader. */
 	void CompileOccluder();
 	/** @brief Render thread: uploads the foam texture once its bake (started in SetupResources) is done. */

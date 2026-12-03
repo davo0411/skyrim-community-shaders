@@ -81,10 +81,6 @@ void from_json(const nlohmann::json& j, PBRWater::Settings& s)
 	}
 }
 
-// ============================================================================
-// Settings
-// ============================================================================
-
 void PBRWater::LoadSettings(json& o_json)
 {
 	settings = o_json;
@@ -718,10 +714,6 @@ void PBRWater::DrawDebugSection()
 	ImGui::TextUnformatted(floating.GetSelectionReport().c_str());  // i18n-ignore: diagnostic report built from form names
 }
 
-// ============================================================================
-// Resources
-// ============================================================================
-
 void PBRWater::SetupResources()
 {
 	gpuBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::Constants");
@@ -1082,10 +1074,6 @@ void PBRWater::UpdateTerrainTexture()
 	terrainTexture->CreateSRV(srvDesc);
 }
 
-// ============================================================================
-// Per-frame (render thread)
-// ============================================================================
-
 uint32_t PBRWater::WaveResolutionSize() const
 {
 	return 128u << static_cast<uint32_t>(std::clamp(settings.WaveResolution, 0, 2));
@@ -1344,7 +1332,6 @@ void PBRWater::UpdateFrameConstants()
 	const bool anyWaves = d.Params0.x > 0.5f || d.Shore0.x > 0.5f || d.Ripple0.w > 0.5f;
 	d.Surface1 = { anyWaves ? (settings.EnableWaterline ? 2.0f : 1.0f) : 0.0f, settings.EnableClarity ? 1.0f : 0.0f, settings.FetchScale, settings.VanillaNormalMaps ? 0.0f : 1.0f };
 
-	// The artistic scales the shaders read (PBRWater.hlsli Tune3..Tune5).
 	// The actors' Kelvin wakes (GatherInteractions, main thread).
 	d.WakeInfo = {};
 	if (settings.EnableWakes && kelvinPattern) {
@@ -1361,6 +1348,7 @@ void PBRWater::UpdateFrameConstants()
 			d.WakeInfo.x = static_cast<float>(count);
 		}
 	}
+	// The artistic scales the shaders read (PBRWater.hlsli Tune3..Tune5).
 	d.Tune3 = { settings.RippleHorizDisplace, settings.RippleDisplaceClamp, settings.ShoreTrainCycles, 0.0f };
 	d.Tune4 = { settings.ShoreWaveVariation, PBRWaterModel::ShoreCrestLength(settings.DirectionalSpread), settings.DetailNormalCalm, settings.DetailNormalGale };
 	d.Tune5 = { settings.PointLightEmitterRadius, 0.0f, settings.FoamBubbleSize, 0.0f };
@@ -1391,10 +1379,6 @@ void PBRWater::UpdateFrameConstants()
 
 	frameData = d;
 }
-
-// ============================================================================
-// Main thread
-// ============================================================================
 
 PBRWaterModel::SpectrumParams PBRWater::CurrentSpectrumParams(float windSpeed, bool exterior) const
 {
@@ -2064,10 +2048,6 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 		ripples.SubmitWaterLevels(GatherWaterLevels(eye, snap.exterior));
 	}
 }
-
-// ============================================================================
-// Hooks
-// ============================================================================
 
 void PBRWater::PostPostLoad()
 {
