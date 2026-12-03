@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - FFT ocean, step 2: inverse FFT along rows (or columns with VERTICAL).
 //
 // One thread group per line of one slice; the line lives in group shared memory and goes through
@@ -9,7 +8,6 @@
 // typed UAV loads of four-component formats are not guaranteed on D3D11 hardware.
 //
 // FFT_SIZE and FFT_LOG2 are compile-time defines (128, 256 or 512).
-// ============================================================================
 
 #include "PBRWater/OceanSpectrum.hlsli"
 

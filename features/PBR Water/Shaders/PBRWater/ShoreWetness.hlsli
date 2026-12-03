@@ -1,14 +1,12 @@
 #ifndef __PBR_WATER_SHORE_WETNESS_HLSLI__
 #define __PBR_WATER_SHORE_WETNESS_HLSLI__
 
-// ============================================================================
 // PBR Water - the shore as the waves leave it, for the lit terrain and objects (Lighting.hlsl).
 //
 // ShoreSimCS keeps, on a camera-centred grid, the highest water each point saw lately (draining slowly as the
 // sand dries) and the height of the water surface (waves and swash). Here the lit surfaces read it: whatever the
 // waves reached is wet (Wetness Effects), and the caustics and the underwater wetness follow the waves instead of
 // the flat still water level.
-// ============================================================================
 
 namespace PBRWaterShore
 {

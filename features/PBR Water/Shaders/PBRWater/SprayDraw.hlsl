@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - sea spray, pass 3: the living particles, drawn after the water. Procedural: no textures.
 //
 // Spray is two things to the eye (Wretborn et al. and the film pipelines split whitewater the same way: spray, mist,
@@ -16,7 +15,6 @@
 // wrapped diffuse light on a normal bulging towards the eye, so its sunlit side reads as a volume. Soft against the
 // scene's depth (read here: no depth buffer is bound), premultiplied, so an emitter sits anywhere between alpha blended
 // and additive.
-// ============================================================================
 
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
@@ -31,12 +29,12 @@ StructuredBuffer<uint> Alive : register(t2);
 
 struct VS_OUTPUT
 {
-	float4 position: SV_POSITION;
-	float3 positionWS: TEXCOORD0;             // camera-relative
-	float3 normalWS: TEXCOORD1;               // a puff's bulging normal
-	float2 uv: TEXCOORD2;                     // -1..1 across the quad (droplets: x across, y along the streak)
-	nointerpolation float4 info: TEXCOORD3;   // x alpha, y emitter, z view depth of the centre (units), w radius (units)
-	nointerpolation float4 shape: TEXCOORD4;  // droplets: x streak length over width; puffs: x life (0..1), yz noise offset
+	float4 position : SV_POSITION;
+	float3 positionWS : TEXCOORD0;             // camera-relative
+	float3 normalWS : TEXCOORD1;               // a puff's bulging normal
+	float2 uv : TEXCOORD2;                     // -1..1 across the quad (droplets: x across, y along the streak)
+	nointerpolation float4 info : TEXCOORD3;   // x alpha, y emitter, z view depth of the centre (units), w radius (units)
+	nointerpolation float4 shape : TEXCOORD4;  // droplets: x streak length over width; puffs: x life (0..1), yz noise offset
 };
 
 #if defined(VSHADER)

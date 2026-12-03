@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - how far the water reaches up the shore, for the lit terrain and objects.
 //
 // The surf and the swash are simulated (SwashStepCS, drawn through PBRWater::ComposeSurf). What needs history is kept
@@ -7,7 +6,6 @@
 //
 // Output: Wet (x wet level, yz unused, w water surface height), in units above the still water level, read by the lit
 // terrain and objects (wetness, and the water height their caustics and shore wetness follow).
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 

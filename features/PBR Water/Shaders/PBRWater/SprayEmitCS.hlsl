@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - sea spray, pass 1: where the waves throw water into the air this frame.
 //
 // Two grids, one dispatch each:
@@ -19,7 +18,6 @@
 // Each emitter makes rate x area x dt x strength particles at a point, a whole number drawn at random, and writes them
 // into the pool's ring at the slots it reserves; a frame that asks for more than its budget drops the rest. Thrown water
 // keeps the speed of the wave that threw it along the wave's travel (Launch.z), so the spray rides the breaker.
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 #include "PBRWater/Spray.hlsli"

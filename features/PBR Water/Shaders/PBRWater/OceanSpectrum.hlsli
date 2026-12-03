@@ -3,7 +3,6 @@
 
 #include "Common/Math.hlsli"
 
-// ============================================================================
 // PBR Water - FFT ocean spectrum, shared by the ocean compute shaders.
 //
 // Mirrors the CPU code in src/Features/PBRWater/WaveModel.cpp (OceanSpectrum::Amplitude, OceanNoise,
@@ -13,17 +12,16 @@
 //   Spectrum   : JONSWAP (Hasselmann et al. 1973) for the wind sea plus a narrow JONSWAP swell
 //   Spreading  : cos^2s(theta / 2) (Longuet-Higgins 1963) with the Mitsuyasu et al. (1975) exponent
 //   Synthesis  : Tessendorf, "Simulating Ocean Water" (2001), with frequencies quantised to a loop period
-// ============================================================================
 
 cbuffer OceanCB : register(b0)
 {
-	float4 Wind;     // xy wind direction, z open-sea peak omega (rad/s), w height scale
-	float4 Spread;   // x Mitsuyasu exponent at the peak, y choppiness (lambda), z swell alpha, w swell peak omega (rad/s)
-	float4 Swell;    // xy swell direction, z gravity (m/s^2), w omega0 = 2 pi / loop period (rad/s)
-	float4 Time;     // x loop fraction (0..1), y fft size, z units per metre, w frame time in 1/60 s (foam)
-	float4 Band[4];  // x tile size (m), y band start, z band end, w anti-aliasing fade start (rad/m, 0 = none)
-	float4 Foam;     // x Jacobian bias, y threshold, z amount added per 1/60 s, w decay rate per 1/60 s (OceanAssembleCS)
-	float4 SwellShape;  // x swell JONSWAP peak enhancement gamma, y swell Mitsuyasu exponent (directional spread), z cascade update mask (bit c: cascade c is recomputed, other bits keep last frame's output), w unused
+	float4 Wind;          // xy wind direction, z open-sea peak omega (rad/s), w height scale
+	float4 Spread;        // x Mitsuyasu exponent at the peak, y choppiness (lambda), z swell alpha, w swell peak omega (rad/s)
+	float4 Swell;         // xy swell direction, z gravity (m/s^2), w omega0 = 2 pi / loop period (rad/s)
+	float4 Time;          // x loop fraction (0..1), y fft size, z units per metre, w frame time in 1/60 s (foam)
+	float4 Band[4];       // x tile size (m), y band start, z band end, w anti-aliasing fade start (rad/m, 0 = none)
+	float4 Foam;          // x Jacobian bias, y threshold, z amount added per 1/60 s, w decay rate per 1/60 s (OceanAssembleCS)
+	float4 SwellShape;    // x swell JONSWAP peak enhancement gamma, y swell Mitsuyasu exponent (directional spread), z cascade update mask (bit c: cascade c is recomputed, other bits keep last frame's output), w unused
 	float4 FoamShift[2];  // the foam's drift so far, texels per cascade (0..size): xy cascade 0, zw 1, then 2 and 3 (OceanAssembleCS)
 };
 

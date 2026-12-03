@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - FFT ocean, step 1: the spectrum at the current time.
 //
 // For every lattice point k of every cascade, h(k, t) = h0(k) e^(-i w t) + conj(h0(-k)) e^(+i w t)
@@ -10,7 +9,6 @@
 // Every one of them is Hermitian, so each packed transform yields both fields as its real and imaginary
 // parts. The lattice is in standard FFT order (index i >= N/2 is frequency i - N), so the inverse
 // transform needs no shift. Units: metres; the assembly pass converts to game units.
-// ============================================================================
 
 #include "PBRWater/OceanSpectrum.hlsli"
 

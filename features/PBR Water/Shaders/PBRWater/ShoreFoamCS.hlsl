@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - what the shore waves bring the surf simulation each frame, and where they throw spray.
 //
 // For the surf simulation (SwashStepCS): the bed, how far the simulation takes the train's waves here and gives up its own
@@ -8,7 +7,6 @@
 //
 // Output: Stage (x unused, yz the waves' direction of travel, w the white water they carry) and Prep (x bed (m above
 // the still water), y incoming share, z outgoing share, w the train's level (m above the still water)), and SpraySource.
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 

@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - interactive ripple
-// simulation.
+// PBR Water - interactive ripple simulation.
 //
 // A camera-centred heightfield integrated with the 2D wave equation (explicit leapfrog):
 //     h(t+1) = 2 h(t) - h(t-1) + C^2 * laplacian(h(t)) + nu * (laplacian(h(t)) - laplacian(h(t-1)))
@@ -20,7 +19,6 @@
 // out over tens of seconds. The water shaders add it to the turbidity near the bottom.
 //
 // Output: x height, y previous height, w silt.
-// ============================================================================
 
 struct RippleSource
 {

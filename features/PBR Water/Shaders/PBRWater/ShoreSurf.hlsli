@@ -6,7 +6,6 @@
 
 namespace PBRWater
 {
-	// ------------------------------------------------------------------------
 	// The surf simulation: the broken wave's own water through the inner surf and up the beach
 	//
 	// A broken wave's bore runs into the previous backwash, collapses at the waterline and runs up the beach as a thin
@@ -22,7 +21,6 @@ namespace PBRWater
 	// The sheet's edge is found per pixel: the mesh lies on the sand wherever the water can reach (DisplaceSurface),
 	// the stencil pass keeps what the water covers (AboveWaterline), and the colour pass finds the exact edge
 	// (Water.hlsl).
-	// ------------------------------------------------------------------------
 
 	/// Water shallower than this (units, 3 mm) is the sand's wet sheen, not water.
 	static const float SwashMinDepth = 0.003 * UnitsPerMetre;

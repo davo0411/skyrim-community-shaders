@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - the surf simulation: every
-// broken wave's own water through the inner surf and up the beach.
+// PBR Water - the surf simulation: every broken wave's own water through the inner surf and up the beach.
 //
 // A broken wave runs in as a bore, meets the previous backwash, collapses at the waterline and sends a thin sheet up
 // the beach that slows and drains back (Shen & Meyer 1963; Hibberd & Peregrine 1979: the nonlinear shallow water
@@ -23,7 +22,6 @@
 // alone is the water, the state is the train's.
 //
 // State: x depth (m), y velocity through the east face, z through the north face (m/s), w foam per area (0..1).
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 

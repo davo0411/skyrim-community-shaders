@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the projected grids' vertices (ProjectedGrid::Build), once a frame for every pass that draws them. One grid
 // per water level on screen (the sea's, each lake's), each its own run of the buffers (GridLevel).
 //
@@ -17,7 +16,6 @@
 //          cell on that edge's straight line (the neighbour draws it as one edge: no crack), the rest evaluated at the
 //          patch's spacing. Two flagged cells work out their shared edge's points from the same grid coordinates.
 // The vertices hold camera-relative positions (Water.hlsl GridWaterVertex brings them into the draw's model space).
-// ============================================================================
 
 #include "PBRWater/ComputeTessellation.hlsli"
 #include "PBRWater/PBRWater.hlsli"

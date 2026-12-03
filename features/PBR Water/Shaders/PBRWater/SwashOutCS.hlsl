@@ -1,11 +1,9 @@
-// ============================================================================
 // PBR Water - hands the surf simulation to the draws.
 //
 // Packs the surf simulation (SwashStepCS) into the texture the water reads (ShoreFoamTexture, t97): x unused, y the
 // simulation's surface (units above the still water: the bed where it is dry, so the surface is continuous across the
 // water's edge), z its depth (units), w its foam.
 // Where the draws show it is theirs to decide (PBRWater::ComposeSurf).
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 

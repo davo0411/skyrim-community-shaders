@@ -6,7 +6,6 @@
 
 namespace PBRWater
 {
-	// ------------------------------------------------------------------------
 	// Shore wave train
 	//
 	// After Fluid Flux 2's coastline waves (Imaginary Blend; DaiZiLing's HLSL port, Flux2-Shoreline-Wave-HLSL). Near
@@ -20,7 +19,6 @@ namespace PBRWater
 	// where one wave ends, so neighbouring waves can differ without a step.
 	//
 	// Mirrored on the CPU for swimming, buoyancy and floating objects (WaveModel.cpp ShoreTrain).
-	// ------------------------------------------------------------------------
 
 	/// A wave's water is carried forward by its wavelength times the profile, but by no more than this many wave heights:
 	/// small waves over a long period compress, they do not fold. Mirrors PBRWaterModel::ShoreForwardHeights.
@@ -363,7 +361,6 @@ namespace PBRWater
 		return smoothstep(0.02, 0.4, ctx.shoreHeight * ctx.damping * MetresPerUnit);
 	}
 
-	// ------------------------------------------------------------------------
 	// The breaker's shape and its curl
 	//
 	// A wave is one hump through its life (ShoreShapeAt, ShoreHump; baked into the profile table by ShoreProfile.cpp):
@@ -379,7 +376,6 @@ namespace PBRWater
 	//
 	// The curl is kept apart from the surface it rides on (ShoreTrain::lip), which near the shore is the surf
 	// simulation's. Geometry only: the CPU mirror rides the uncurled wave.
-	// ------------------------------------------------------------------------
 	static const float ShoreCurlAngle = 2.3;   // turn of the crest at full curl (rad)
 	static const float ShoreCurlThrow = 1.0;   // how far the lip is thrown ahead of the face at full curl (wave heights)
 	static const float ShoreCurlPivot = 0.45;  // the pivot's height on the front face (share of the crest's)

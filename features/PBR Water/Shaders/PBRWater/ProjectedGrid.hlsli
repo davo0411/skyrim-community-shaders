@@ -1,13 +1,11 @@
 #ifndef __PBR_WATER_PROJECTED_GRID_HLSLI__
 #define __PBR_WATER_PROJECTED_GRID_HLSLI__
 
-// ============================================================================
 // PBR Water - the projected grids (PBRWater/ProjectedGrid.cpp, ProjectedGridCS.hlsl, Water.hlsl GridWaterVertex).
 // One mesh per water level on screen, (columns + 1) x (rows + 1) vertices laid out evenly on the screen and cast onto the
 // level's plane: as many triangles near the camera as far away, each a few pixels across, so the waves reach as far as
 // the water is seen and no triangle is smaller than its pixels. Drawn as a triangle list of two triangles a cell, cells
 // row after row; the cells a breaker needs more of are drawn instead as patches of PBRW_GRID_PATCH^2 cells.
-// ============================================================================
 
 #define PBRW_GRID_MAX_LEVELS 4  // ProjectedGrid::MaxLevels
 #define PBRW_GRID_PATCH 4       // ProjectedGrid::Subdivision
