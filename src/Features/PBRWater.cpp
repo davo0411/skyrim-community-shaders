@@ -1053,6 +1053,16 @@ void PBRWater::Prepass()
 		rippleSettings.extent = settings.RippleExtent * UnitsPerMetre;
 		rippleSettings.halfLife = settings.RippleHalfLife;
 		rippleSettings.siltHalfLife = settings.SiltHalfLife;
+		// What stirs and carries the sediment: the sea's waves (their orbital motion reaches the bed in the shallows) and
+		// the wind's surface drift (about 3% of the wind speed; the waves' Stokes drift is an order smaller).
+		if (const auto waveSnap = snapshot.load(std::memory_order_acquire); waveSnap && waveSnap->ocean) {
+			constexpr float WindDriftFactor = 0.03f;
+			const float drift = WindDriftFactor * waveSnap->ocean->windSpeed * UnitsPerMetre;
+			rippleSettings.waveOmega = waveSnap->ocean->peakOmega;
+			rippleSettings.waveAmplitude = 0.5f * waveSnap->ocean->significantHeight / UnitsPerMetre;
+			rippleSettings.driftX = drift * smoothedWindDirX;
+			rippleSettings.driftY = drift * smoothedWindDirY;
+		}
 		// The bed as uploaded for the last frame (this runs before UpdateFrameConstants).
 		RippleSimulation::Environment rippleEnvironment;
 		if (frameData.Terrain1.z > 0.5f && terrainTexture) {

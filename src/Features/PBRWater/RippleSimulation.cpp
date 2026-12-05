@@ -164,6 +164,8 @@ void RippleSimulation::Update(float cameraX, float cameraY, float dt, const Sett
 	base.damping = std::pow(0.5f, FixedStep / std::max(settings.halfLife, 0.05f));
 	base.siltDecay = std::pow(0.5f, FixedStep / std::max(settings.siltHalfLife, 0.5f));
 	base.siltDiffusion = std::clamp(settings.siltSpread, 0.0f, 1.0f);
+	base.stir = { settings.waveOmega, settings.waveAmplitude, 1.0f / static_cast<float>(PBRWaterModel::UnitsPerMetre), 0.0f };
+	base.drift = { settings.driftX * FixedStep / texelSize, settings.driftY * FixedStep / texelSize, 0.0f, 0.0f };
 	// Kills grid-scale (checkerboard) noise within a few steps while barely touching real ripples.
 	// Von Neumann analysis of the viscous leapfrog for the checkerboard mode (laplacian eigenvalue -8)
 	// gives stability for nu <= (1 - 2 C^2) / 4; stay at 80% of that bound.

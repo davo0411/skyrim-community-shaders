@@ -97,7 +97,7 @@ namespace PBRWater
 	Texture2D<float2> GridDensity : register(t24);  // the first grid's warp density over its rectangle (Proj2): x along a row, y of the row, each over the mean (ProjectedGridCS WarpCS)
 	Texture2D<float> SeaLevels : register(t28);     // the projected grids' cells: each one's still water level (absolute z), < -1e8 none (or a river's)
 
-	Texture2D<float4> RippleTexture : register(t80);                   // x height, y height one step earlier, w silt
+	Texture2D<float4> RippleTexture : register(t80);                   // x height, y height one step earlier, z wave-stirred sediment, w silt
 	Texture2DArray<float> FetchTexture : register(t81);                // fetch in km, one slice per upwind direction
 	Texture2D<float> TerrainTexture : register(t82);                   // the worldspace's terrain: its LAND vertices, normalised to Terrain1.xy
 	Texture2D<float4> RipplePreviousTexture : register(t83);           // the ripple state as displayed last frame (motion vectors)
@@ -1202,6 +1202,16 @@ namespace PBRWater
 		if (!RippleUV(positionWS.xy + FrameBuffer::CameraPosAdjust.xy, Ripple0.xy, uv))
 			return 0.0;
 		return max(RippleTexture.SampleLevel(LinearClampSampler, uv, 0).w, 0.0) * BorderFade(uv);
+	}
+
+	/// Bed sediment the waves stirred up here, kept and carried by the ripple simulation (z channel, 0..1; the share
+	/// ResuspensionTurbidity scales by the shore resuspension strength).
+	float RippleStirredSediment(float3 positionWS)
+	{
+		float2 uv;
+		if (!RippleUV(positionWS.xy + FrameBuffer::CameraPosAdjust.xy, Ripple0.xy, uv))
+			return 0.0;
+		return saturate(RippleTexture.SampleLevel(LinearClampSampler, uv, 0).z) * BorderFade(uv);
 	}
 
 	/// Ripples cannot be taller than the water is deep; keeps them from dipping below the shore.

@@ -35,6 +35,10 @@ public:
 		float halfLife = 1.5f;       ///< s, amplitude decay
 		float siltHalfLife = 20.0f;  ///< s, settling time of stirred-up sediment
 		float siltSpread = 0.3f;     ///< diffusion per step (0..1)
+		float waveOmega = 0.0f;      ///< rad/s, peak angular frequency of the waves that stir the bed (0: no wave stirring)
+		float waveAmplitude = 0.0f;  ///< m, amplitude of those waves (half the significant height)
+		float driftX = 0.0f;         ///< units/s, the surface drift that carries sediment (wind and wave drift)
+		float driftY = 0.0f;
 	};
 
 	/** @brief What the simulation reads from the rest of the water system; all optional. */
@@ -122,9 +126,11 @@ private:
 		float4 terrain0;
 		float4 terrain1;
 		float cellLevels[28];  // 7 registers: the 25 levels, padded
+		float4 stir;           // x wave angular frequency (rad/s), y amplitude (m), z metres per unit, w unused
+		float4 drift;          // xy sediment drift (texels per step), zw unused
 	};
 	STATIC_ASSERT_ALIGNAS_16(SimCB);
-	static_assert(sizeof(SimCB) == 208);
+	static_assert(sizeof(SimCB) == 240);
 
 	void Step(int32_t shiftX, int32_t shiftY, uint32_t numSources, const SimCB& base, const Environment& environment);
 

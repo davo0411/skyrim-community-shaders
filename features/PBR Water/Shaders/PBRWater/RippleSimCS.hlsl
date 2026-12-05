@@ -12,10 +12,14 @@
 // Ported from Crest 4 (wave-harmonic/crest, MIT) UpdateDynWaves.compute. Water depth per texel is the cell's still water
 // level (CellLevels) minus the terrain height (t82); dry texels hold 0 and shallow water damps the waves.
 //
-// The w channel carries silt kicked up by feet on the bed; it spreads slowly and settles, and the water shaders add it
-// to the turbidity near the bottom.
+// Two sediment fields, both carried along the surface drift (semi-Lagrangian advection), spread slowly and settled:
+//   w  silt kicked up by feet on the bed (sources), and
+//   z  bed sediment stirred up by the waves, 0..1 of the stirring the water shaders' ResuspensionTurbidity computes: the
+//      same linear-wave orbital velocity at the bed, but kept: the field jumps up where the waves stir and clears with
+//      the settling time, so a passing swell or a breaker leaves cloudy water that drifts downwind.
+// The water shaders add both to the turbidity near the bottom.
 //
-// Output: x height, y previous height, w silt.
+// Output: x height, y previous height, z wave-stirred sediment, w silt.
 
 struct RippleSource
 {
@@ -44,6 +48,8 @@ cbuffer RippleSimCB : register(b0)
 	float4 Terrain0;       // xy terrain uv scale, zw offset (PBRWater::Terrain0)
 	float4 Terrain1;       // x terrain z at texel value 0, y at 1, z enabled (water levels and terrain known), w unused
 	float4 CellLevels[7];  // still water level (absolute z) of the 5 x 5 cells around the eye, at i + 5 j; < -1e8: no water
+	float4 Stir;           // x wave angular frequency (rad/s), y amplitude (m), z metres per unit, w unused
+	float4 Drift;          // xy sediment drift (texels per step)
 };
 
 Texture2D<float4> PreviousState : register(t0);
@@ -58,6 +64,31 @@ float4 LoadState(int2 p)
 	if (any(p < 0) || any(p >= (int)GridSize))
 		return 0.0;
 	return PreviousState.Load(int3(p, 0));
+}
+
+/// Bilinear read of the previous state's sediment channels (z, w) at texel-space position `q`.
+float2 SampleSediment(float2 q)
+{
+	float2 f = frac(q - 0.5);
+	int2 i = int2(floor(q - 0.5));
+	float4 s = lerp(lerp(LoadState(i), LoadState(i + int2(1, 0)), f.x), lerp(LoadState(i + int2(0, 1)), LoadState(i + int2(1, 1)), f.x), f.y);
+	return s.zw;
+}
+
+/// Share (0..1) of the bed sediment the waves stir up at `depth` (units): near-bed orbital velocity u_b = a w / sinh(k h)
+/// (linear waves, Eckart's dispersion approximation) against fine sand and silt's ~0.1 m/s. Mirrors
+/// PBRWater::ResuspensionTurbidity.
+float WaveStirring(float depth)
+{
+	float omega = Stir.x;
+	float amplitude = Stir.y;
+	if (omega <= 0.0 || amplitude <= 0.0)
+		return 0.0;
+	float h = max(depth * Stir.z, 0.05);
+	float k0h = omega * omega * h / 9.81;
+	float kh = min(k0h / sqrt(max(tanh(k0h), 1e-6)), 20.0);
+	float bedVelocity = amplitude * omega / max(sinh(kh), 1e-3);
+	return saturate((bedVelocity - 0.08) / 0.5);
 }
 
 /// isfinite() by its bits: the compiler assumes no infinities and may fold the intrinsic away (warning X3577).
@@ -122,7 +153,10 @@ float WaterDepth(float2 absXY)
 	float lapPrev = neighbours.y - 4.0 * hPrev;
 
 	float hNext = (2.0 * h - hPrev + WaveSpeed2 * lap + Viscosity * (lap - lapPrev)) * Damping;
-	float silt = (centre.w + SiltDiffusion * (neighbours.w * 0.25 - centre.w)) * SiltDecay;
+	// Sediment is carried back along the drift, then spreads and settles.
+	float2 carried = SampleSediment(float2(p) + 0.5 - Drift.xy);
+	float silt = (carried.y + SiltDiffusion * (neighbours.w * 0.25 - carried.y)) * SiltDecay;
+	float stirred = max(carried.x * SiltDecay, WaveStirring(depth));
 
 	// Shallow water damps waves (Crest): deeper than half a wavelength leaves them alone. The shortest wave is two texels.
 	float wavelength = 2.0 * TexelSize;
@@ -148,12 +182,12 @@ float WaterDepth(float2 absXY)
 
 	// Zero non-finite values (with the level they came from) before the clamps: min / max return the non-NaN operand and
 	// would hide them.
-	if (!IsFinite(hNext) || !IsFinite(h) || !IsFinite(silt)) {
+	if (!IsFinite(hNext) || !IsFinite(h) || !IsFinite(silt) || !IsFinite(stirred)) {
 		CurrentState[id.xy] = 0.0;
 		return;
 	}
 	// Hard bound against runaway feedback.
 	hNext = clamp(hNext, -2.0, 2.0);
 	silt = clamp(silt, 0.0, 4.0);
-	CurrentState[id.xy] = float4(hNext, h, 0.0, silt);
+	CurrentState[id.xy] = float4(hNext, h, saturate(stirred), silt);
 }

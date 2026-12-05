@@ -111,7 +111,7 @@ namespace PBRWater
 		[branch] if (ClarityEnabled())
 		{
 			t.mixed = MixedTurbidity(patches);
-			t.bottom = ResuspensionTurbidity(depthUnits, fetchRatio, damping, shoreBreak) + Clarity2.z * RippleSilt(positionWS);
+			t.bottom = max(ResuspensionTurbidity(depthUnits, fetchRatio, damping, shoreBreak), Clarity1.w * RippleStirredSediment(positionWS)) + Clarity2.z * RippleSilt(positionWS);
 		}
 		return t;
 	}
