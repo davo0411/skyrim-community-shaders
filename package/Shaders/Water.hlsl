@@ -2152,15 +2152,14 @@ PS_OUTPUT main(PS_INPUT input)
 	// scattering in the water's own colour.
 	float pbrCosUp = saturate(dot(viewDirection, normal));
 	float pbrReflected = PBRWater::FresnelDielectric(pbrCosUp, PBRWater::WaterIOR);
-	float3 pbrWaterLight = ColorManagement::SceneToLinear(diffuseOutput.refractionDiffuseColor);
-	[branch] if (PBRWater::PhysicalBody())
-	{
-		// As from above: the water's own reflectance (DeepReflectance) times the light reaching it.
-		float3 pbrIrradiance = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * saturate(SunDir.z) +
-		                       ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
-		PBRWater::WaterOptics pbrBelowOptics = PBRWater::GetWaterOptics(PBRWater::Extinction(ShallowColor.xyz, FogParam.z * PBRWater::Light1.x), 0.0);
-		pbrWaterLight = PBRWater::DeepReflectance(pbrBelowOptics) * pbrIrradiance;
-	}
+	// The water's own light: the HP Water volume term along the view ray, sunlight and skylight entering through the surface.
+	float3 pbrSunIn = PBRWater::RefractedSunDirection(SunDir.xyz);
+	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow *
+	                     (saturate(SunDir.z) * (1.0 - PBRWater::FresnelSchlickWater(SunDir.z)));
+	float3 pbrSkyEntry = ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
+	PBRWater::WaterOptics pbrBelowOptics = PBRWater::GetWaterOptics(PBRWater::Extinction(ShallowColor.xyz, FogParam.z * PBRWater::Light1.x), 0.0);
+	float pbrCameraDepth = max(length(input.WPosition.xyz) * viewDirection.z, 0.0);
+	float3 pbrWaterLight = PBRWater::VolumeScatter(pbrBelowOptics, viewDirection, 1e9, pbrCameraDepth, -pbrSunIn, pbrSunEntry, pbrSkyEntry);
 	float3 pbrAbove = ColorManagement::SceneToLinear(specularColor);
 #						if defined(REFRACTIONS)
 	{
@@ -2333,39 +2332,36 @@ PS_OUTPUT main(PS_INPUT input)
 	pbrSurface.turbidity = PBRWater::ColumnTurbidity(pbrTurbidity, pbrColumnDepth);
 	PBRWater::WaterOptics pbrOptics = PBRWater::GetWaterOptics(PBRWater::Extinction(ShallowColor.xyz, FogParam.z * PBRWater::Light1.x), pbrSurface.turbidity);
 
-	// Body colour: the water form's, shifted towards the sediment colour as sediment takes over.
-	float3 pbrBodyLinear = ColorManagement::SceneToLinear(diffuseOutput.refractionDiffuseColor);
-	[branch] if (PBRWater::PhysicalBody())
-	{
-		// The body's light from its absorption and scattering (DeepReflectance) times the light reaching the surface: the
-		// sediment's colour comes with its scattering, so no blend towards it.
-		float3 pbrIrradiance = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * saturate(SunDir.z) +
-		                       ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
-		pbrBodyLinear = PBRWater::DeepReflectance(pbrOptics) * pbrIrradiance;
-	}
-	else pbrBodyLinear = PBRWater::BodyColour(pbrBodyLinear, PBRWater::SedimentBodyColour(pbrBodyLinear), pbrOptics);
-
-	// Transmission (Beer-Lambert along the refracted path, in linear light). What is seen through the water
-	// was itself lit through the water above it, so light reaching the bottom is attenuated by K_d.
+	// The water's light is the HP Water BSDF (Optics.hlsli), lit from the bottom up: sun and sky enter through the
+	// surface (G_entry T_entry), scatter along the refracted view ray (volume term) and what the viewer does not
+	// receive through the crest is the transmission term further below. The surface's own Fresnel reflection is the
+	// specular mix, so no exit transmission is applied here.
 	float pbrSunShare = Color::RGBToLuminance(dirColor) / max(Color::RGBToLuminance(dirColor + ambientColor), 1e-5);
 	// Sunlight that reached this water through a crest lost what that water took (K_d: what it scatters forwards still
-	// arrives): the body colour's and the bed's share of it, and the foam's.
+	// arrives): the volume's and the bed's share of it, and the foam's.
 	float3 pbrWaveSunLight = exp(-pbrOptics.downwelling * pbrWaveSun.path);
 	float3 pbrWaveSunShare = lerp(1.0, pbrWaveSunLight, pbrSunShare);
-	pbrBodyLinear *= pbrWaveSunShare;
+	float pbrSunCosine = dot(normal, SunDir.xyz);
+	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * pbrWaveSunLight *
+	                     (saturate(pbrSunCosine) * (1.0 - PBRWater::FresnelSchlickWater(pbrSunCosine)));
+	float3 pbrSkyEntry = ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
+	float3 pbrViewIn = refract(viewDirection, normal, 1.0 / PBRWater::WaterIOR);
+	pbrViewIn = any(pbrViewIn != 0.0) ? normalize(pbrViewIn) : viewDirection;
 #							if defined(REFRACTIONS)
 	float3 pbrTransmittance = exp(-pbrOptics.extinction * pbrWaterPath) * pbrReachable;
 	float3 pbrBottomLight = PBRWater::DownwellingTransmittance(pbrOptics, pbrBottomDepth, PBRWater::RefractedSunDirection(SunDir.xyz).z, pbrSunShare);
+	float pbrVolumePath = pbrWaterPath;
 #							else
 	float3 pbrTransmittance = 0.0;
 	float3 pbrBottomLight = 1.0;
+	float pbrVolumePath = 1e9;
 #							endif
 	pbrBottomLight *= pbrWaveSunShare;
-	float3 pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(diffuseOutput.refractionColor) * pbrTransmittance * pbrBottomLight +
-														   pbrBodyLinear * (1.0 - pbrTransmittance));
+	float3 pbrVolume = PBRWater::VolumeScatter(pbrOptics, pbrViewIn, pbrVolumePath, 0.0, -PBRWater::RefractedSunDirection(SunDir.xyz), pbrSunEntry, pbrSkyEntry);
+	float3 pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(diffuseOutput.refractionColor) * pbrTransmittance * pbrBottomLight + pbrVolume);
 
-	// Subsurface scattering: sunlight transmitted through the water the same way everywhere, coloured by the water it crosses.
-	// Enable Subsurface Scattering off: Light0.y is 0 and none of it is evaluated.
+	// Transmission through the crests (thin-layer scattering and backlit light). Enable Subsurface Scattering off:
+	// Light0.y is 0 and none of it is evaluated.
 	[branch] if (PBRWater::Light0.y > 0.0)
 	{
 		float3 pbrSunLight, pbrSkyLight;
@@ -2374,7 +2370,7 @@ PS_OUTPUT main(PS_INPUT input)
 		// Through the water's real thickness towards the sun where the heightfield reaches, but never less than the
 		// estimate without it: a sun-facing slope marches ~0 water, which would let the whole thickness glow unattenuated.
 		float pbrCrestSunPath = pbrWaveSun.valid ? max(pbrWaveSun.path, 0.5 * pbrCrestThickness) : -1.0;
-		pbrTransmitted += pbrSunLight * dirShadow * PBRWater::WaveTranslucency(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath) * PBRWater::Light0.y;
+		pbrTransmitted += PBRWater::WaveTransmission(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath, pbrSunLight * dirShadow) * PBRWater::Light0.y;
 	}
 
 	// The waterline per pixel: the water's surface here (the waves, or the surf simulation's sheet) against the ground

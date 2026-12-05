@@ -139,7 +139,6 @@ namespace PBRWater
 		float3 extinction;     // c = a + b (1/unit)
 		float3 scattering;     // b (1/unit)
 		float3 downwelling;    // K_d for light travelling straight down (1/unit); divide by the direction cosine
-		float3 sedimentShare;  // fraction of the extinction caused by sediment
 	};
 
 	/// Single-scattering albedo of the sediment: mostly scattering, absorbing a little more blue,
@@ -165,42 +164,8 @@ namespace PBRWater
 		o.scattering = PureWaterScattering * MetresPerUnit + particles + sediment * sedimentAlbedo;
 		// K_d ~ a + b_b with a backscatter fraction of ~10% for the forward-peaked particle phase function.
 		o.downwelling = max(o.extinction - 0.9 * o.scattering, 0.0) * Optics0.y;
-		o.sedimentShare = sediment / max(o.extinction, 1e-8);
 		return o;
 	}
-
-	/// Lit colour of muddy water for a water body colour (linear): the sediment colour's hue at about twice
-	/// the brightness of the clear body, since suspended particles backscatter more light than clear water.
-	/// Anchoring it to the body keeps every water form's own brightness through the day.
-	float3 SedimentBodyColour(float3 waterBodyLinear)
-	{
-		float3 sediment = max(ColorManagement::SceneToLinear(Clarity1.xyz), 1e-4);
-		return sediment * (2.0 * Color::RGBToLuminance(max(waterBodyLinear, 0.0)) / max(Color::RGBToLuminance(sediment), 1e-4));
-	}
-
-	/// Colour of a deep water column: the water form's body colour, shifted towards the sediment colour by
-	/// the share of the extinction the sediment is responsible for.
-	float3 BodyColour(float3 waterBody, float3 sedimentBody, WaterOptics o)
-	{
-		return lerp(waterBody, sedimentBody, o.sedimentShare);
-	}
-
-	/**
-	 * Irradiance reflectance of an optically deep column (Morel and Prieur 1977): R = 0.33 b_b / a, with the backscatter
-	 * b_b half of pure water's scattering and ~1.9% of the particles' (Petzold's phase function). The deep water's colour
-	 * out of its absorption and scattering: blue in clear water (red is absorbed, blue scattered back), green and then
-	 * brown as particles and sediment take over. Times the light reaching the surface, the body's light (Water.hlsl).
-	 */
-	float3 DeepReflectance(WaterOptics o)
-	{
-		float3 pureScattering = PureWaterScattering * MetresPerUnit;
-		float3 absorption = max(o.extinction - o.scattering, 1e-8);
-		float3 backscatter = 0.5 * pureScattering + 0.019 * max(o.scattering - pureScattering, 0.0);
-		return saturate(0.33 * backscatter / absorption);
-	}
-
-	/// The body colour from the physics (Physical Body Colour, Foam1.w), or the water form's.
-	bool PhysicalBody() { return Foam1.w > 0.5; }
 
 	/// Fraction of the light at the surface that reaches `depth` (direct sun at `sunCosine`, plus sky light).
 	float3 DownwellingTransmittance(WaterOptics o, float depth, float sunCosine, float sunShare)
@@ -210,30 +175,84 @@ namespace PBRWater
 		return lerp(sky, sun, sunShare);
 	}
 
+	/// Schlick Fresnel for water (f0 = 0.02), the HP Water BSDF's entry and exit transmission is one minus this.
+	float FresnelSchlickWater(float cosTheta)
+	{
+		return 0.02 + 0.98 * pow(1.0 - saturate(cosTheta), 5.0);
+	}
+
+	/// Phase function of the water's scatterers: 5% Rayleigh, 95% Henyey-Greenstein (g = Optics0.x), isotropic = 1.
+	float ScatterPhase(float cosTheta, float g)
+	{
+		return 0.05 * 0.75 * (1.0 + cosTheta * cosTheta) + 0.95 * PhaseHG(cosTheta, g);
+	}
+
 	/**
-	 * Sunlight transmitted through the water: refracted into the far face of the wave, scattered once towards the
-	 * viewer and refracted out of the near face, coloured by what survives the path (clear sea water glows green-blue,
-	 * murky water dimly in its sediment colour). Multiply by the sun irradiance.
+	 * HP Water BSDF, macro volume term (diffR): light scattered towards the viewer along a ray through the water, the
+	 * sum over exponentially spaced segments of L (1 - T) albedo P T_accum (Beer-Lambert per segment, albedo =
+	 * scattering / extinction). Sunlight carries the phase function and is attenuated by K_d with depth; skylight is
+	 * isotropic. High albedo (sediment) tends to isotropic: the multiple-scattering stand-in of the model.
+	 * @param rayDir direction the view ray travels through the water (unit)
+	 * @param path length of the ray in the water (units); only the first 12 / min(extinction) of it contributes
+	 * @param startDepth depth of the ray's start below the surface (units)
+	 * @param sunTravel direction the sunlight travels through the water (unit, from RefractedSunDirection)
+	 * @param sun sunlight reaching the water's surface, shadow and entry terms (G_entry T_entry) included
+	 * @param sky skylight reaching the water's surface
+	 */
+	float3 VolumeScatter(WaterOptics o, float3 rayDir, float path, float startDepth, float3 sunTravel, float3 sun, float3 sky)
+	{
+		static const int Samples = 6;
+		static const float ExpFactor = 8.0;
+		float3 extinction = max(o.extinction, 1e-8);
+		float3 albedo = saturate(o.scattering / extinction);
+		float dMax = min(path, 12.0 / min(extinction.x, min(extinction.y, extinction.z)));
+		float phase = ScatterPhase(dot(sunTravel, -rayDir), Optics0.x);
+		phase = lerp(phase, 1.0, smoothstep(0.0, 0.5, Color::RGBToLuminance(albedo)));
+		float sunCosine = max(-sunTravel.z, 0.3);
+		float k = log(ExpFactor);
+		float normaliser = 1.0 / (ExpFactor - 1.0);
+
+		float3 accumulated = 0.0;
+		float3 transmittance = 1.0;
+		float d0 = 0.0;
+		[unroll] for (int i = 0; i < Samples; i++)
+		{
+			float d1 = dMax * (exp(k * (i + 1.0) / Samples) - 1.0) * normaliser;
+			float depth = max(startDepth - 0.5 * (d0 + d1) * rayDir.z, 0.0);
+			float3 segment = exp(-extinction * (d1 - d0));
+			float3 incident = sun * phase * exp(-o.downwelling * depth / sunCosine) + sky * exp(-o.downwelling * depth / 0.75);
+			accumulated += incident * (1.0 - segment) * albedo * transmittance;
+			transmittance *= segment;
+			d0 = d1;
+		}
+		return accumulated;
+	}
+
+	/**
+	 * HP Water BSDF, transmission term (diffT) for the thin water of wave crests: sunlight scattered once inside the
+	 * layer (thin-layer SSS, strongest where the surface turns away from the sun, G_sss = 1 - N.L) and sunlight
+	 * passing through a surface that faces away from it towards a viewer looking at the sun (backlit, G_backlit =
+	 * -N.L, a narrow forward lobe). Both are coloured by what survives the path through the water.
 	 * @param thickness wave thickness scale (units)
 	 * @param sunPath water the sunlight crosses to reach the point (units; SunPathThroughWaves), < 0: estimated from
 	 *                  half the thickness
+	 * @param sun sunlight irradiance at the surface, shadow included
 	 */
-	float3 WaveTranslucency(float3 N, float3 toEye, float3 toLight, WaterOptics o, float thickness, float sunPath)
+	float3 WaveTransmission(float3 N, float3 toEye, float3 toLight, WaterOptics o, float thickness, float sunPath, float3 sun)
 	{
-		float3 viewIn = refract(-toEye, N, 1.0 / WaterIOR);
-		if (dot(viewIn, viewIn) < 1e-6)
-			return 0.0;
-		// The far face of the crest leans the other way.
-		float3 backNormal = normalize(float3(-N.xy, max(N.z, 0.05)));
-		float3 lightIn = refract(-toLight, backNormal, 1.0 / WaterIOR);
-		lightIn = dot(lightIn, lightIn) > 1e-6 ? lightIn : -toLight;
-
-		float phase = PhaseHG(dot(lightIn, -viewIn), Optics0.x);
-		float transmission = (1.0 - FresnelDielectric(dot(backNormal, toLight), 1.0 / WaterIOR)) *
-		                     (1.0 - FresnelDielectric(dot(N, toEye), 1.0 / WaterIOR));
+		static const float SssScatterBoost = 2.0;
+		static const float BacklitG = 0.9;
+		static const float BacklitPhaseMax = 20.0;
+		float NdotL = dot(N, toLight);
+		float3 extinction = max(o.extinction, 1e-8);
+		float3 albedo = saturate(o.scattering / extinction);
 		sunPath = sunPath < 0.0 ? 0.5 * thickness : sunPath;
-		float3 scattered = o.scattering / max(o.extinction, 1e-8) * (1.0 - exp(-o.extinction * thickness)) * exp(-o.extinction * sunPath);
-		return scattered * phase * transmission;
+		float3 sunLight = sun * exp(-extinction * sunPath);
+
+		float3 thinLayer = sunLight * albedo * (1.0 - exp(-extinction * thickness)) * ScatterPhase(dot(-toLight, toEye), Optics0.x) *
+		                   ((1.0 - saturate(NdotL)) * SssScatterBoost);
+		float3 backlit = sunLight * exp(-extinction * thickness) * (saturate(-NdotL) * min(PhaseHG(dot(toEye, -toLight), BacklitG), BacklitPhaseMax));
+		return thinLayer + backlit;
 	}
 }
 

@@ -44,7 +44,7 @@ using namespace PBRWaterDetail;
 	X(ScatteringAnisotropy) X(DownwellingAttenuation) \
 	X(EnableFoam) X(FoamAmount) X(FoamBias) X(FoamDecayRate) X(FoamFadeDistance) X(FoamBubbleSize) \
 	X(EnableSpray) X(SprayAmount) X(SprayRange) X(SprayQuality) \
-	X(EnableRipples) X(EnableWakes) X(UnderwaterVolume) X(LightShaftSamples) X(PhysicalBodyColour) X(LightShaftFocus) \
+	X(EnableRipples) X(EnableWakes) X(UnderwaterVolume) X(LightShaftSamples) X(LightShaftFocus) \
 	X(WakeStrength) X(RippleExtent) X(RippleHeight) X(RippleNormalStrength) X(RippleHalfLife) X(RippleHorizDisplace) \
 	X(RippleDisplaceClamp) \
 	X(GameplayWaves) X(EnableFloatingObjects) X(CarryActors) X(HullMasks) X(BuoyancyStrength) X(FloatingRange) \
@@ -480,8 +480,6 @@ void PBRWater::DrawSettings()
 			T(TKEY("enable_clarity_tooltip"), "Suspended sediment: drifting plumes, stirred-up shallows, storm silt, wading silt. Off: the water is as clear as its form's colours make it, and the sediment is not evaluated."));
 		Util::SliderFloatTip(T(TKEY("visibility"), "Water Visibility"), &s.Visibility, 0.05f, 5.0f, "%.2f",
 			T(TKEY("visibility_tooltip"), "Scales the water form's visibility distance. Absorption colour comes from the water form's shallow colour. Default 1."));
-		Util::CheckboxTip(T(TKEY("physical_body_colour"), "Physical Water Colour"), &s.PhysicalBodyColour,
-			T(TKEY("physical_body_colour_tooltip"), "The colour of deep water comes from how it absorbs and scatters light (blue in clear water, green and brown as particles and sediment take over) instead of the water type's colour."));
 		Util::SliderFloatTip(T(TKEY("turbidity"), "Turbidity"), &s.Turbidity, 0.0f, 5.0f, "%.2f",
 			T(TKEY("turbidity_tooltip"), "Sediment suspended everywhere in the water. 0 keeps the water form's own clarity. Default 0.15."));
 		ImGui::ColorEdit3(T(TKEY("sediment_color"), "Sediment Colour"), reinterpret_cast<float*>(&s.SedimentColor));
@@ -1282,7 +1280,7 @@ void PBRWater::UpdateFrameConstants()
 	d.Light1 = { settings.Visibility, settings.EnableFoam ? 1.0f : 0.0f, settings.RefractionDistortion, settings.EnablePointLightSpecular ? settings.PointLightSpecular : 0.0f };
 	// The open sea's foam test, also applied to the shore waves' crests and folds (PBRWater::EvaluateWavesFiltered); z the
 	// same Amount and Coverage as a gain on the shore's foam coverages, which have no Jacobian (1 at the defaults).
-	d.Foam1 = { settings.FoamBias, settings.FoamFadeDistance, settings.FoamAmount * std::max(settings.FoamBias, 0.0f) / 0.85f, settings.PhysicalBodyColour ? 1.0f : 0.0f };
+	d.Foam1 = { settings.FoamBias, settings.FoamFadeDistance, settings.FoamAmount * std::max(settings.FoamBias, 0.0f) / 0.85f, 0.0f };
 
 	// Water clarity and the light in the water.
 	d.Clarity0 = { settings.SedimentDensity / UnitsPerMetre, settings.Turbidity, settings.TurbidityPatchiness, settings.TurbidityPatchSize * UnitsPerMetre };
