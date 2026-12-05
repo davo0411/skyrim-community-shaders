@@ -169,6 +169,20 @@ namespace PBRWater
 		return lerp(sky, sun, sunShare);
 	}
 
+	/// Exact unpolarised Fresnel reflectance for a dielectric. `eta` = n_incident / n_transmitted. Returns 1 under total
+	/// internal reflection, which is what makes Snell's window from below (Schlick has none).
+	float FresnelDielectric(float cosI, float eta)
+	{
+		cosI = saturate(cosI);
+		float sinT2 = eta * eta * (1.0 - cosI * cosI);
+		if (sinT2 >= 1.0)
+			return 1.0;
+		float cosT = sqrt(1.0 - sinT2);
+		float rs = (eta * cosI - cosT) / (eta * cosI + cosT);
+		float rp = (cosI - eta * cosT) / (cosI + eta * cosT);
+		return 0.5 * (rs * rs + rp * rp);
+	}
+
 	/// Schlick Fresnel for water (f0 = 0.02), the HP Water BSDF's entry and exit transmission is one minus this.
 	float FresnelSchlickWater(float cosTheta)
 	{
@@ -197,11 +211,14 @@ namespace PBRWater
 	{
 		static const int Samples = 6;
 		static const float ExpFactor = 8.0;
+		static const float MaxColumnPhase = 4.0;
 		float3 extinction = max(o.extinction, 1e-8);
 		float3 albedo = saturate(o.scattering / extinction);
 		float dMax = min(path, 12.0 / min(extinction.x, min(extinction.y, extinction.z)));
 		float phase = ScatterPhase(dot(sunTravel, -rayDir), Optics0.x);
 		phase = lerp(phase, 1.0, smoothstep(0.0, 0.5, Color::RGBToLuminance(albedo)));
+		// The forward lobe peaks at ~45x; over a whole column that blows out when the view crosses the sun's direction.
+		phase = min(phase, MaxColumnPhase);
 		float sunCosine = max(-sunTravel.z, 0.3);
 		float k = log(ExpFactor);
 		float normaliser = 1.0 / (ExpFactor - 1.0);

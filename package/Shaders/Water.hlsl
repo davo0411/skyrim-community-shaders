@@ -2141,7 +2141,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// camera and the surface the light crosses the same water as from above (Beer-Lambert with its extinction),
 	// scattering in the water's own colour.
 	float pbrCosUp = saturate(dot(viewDirection, normal));
-	float pbrReflected = PBRWater::FresnelSchlickWater(pbrCosUp);
+	float pbrReflected = PBRWater::FresnelDielectric(pbrCosUp, PBRWater::WaterIOR);
 	// The water's own light: the HP Water volume term along the view ray, sunlight and skylight entering through the surface.
 	float3 pbrSunIn = PBRWater::RefractedSunDirection(SunDir.xyz);
 	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow *
