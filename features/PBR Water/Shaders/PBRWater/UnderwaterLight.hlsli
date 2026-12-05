@@ -1,7 +1,6 @@
 #ifndef __PBR_WATER_UNDERWATER_LIGHT_HLSLI__
 #define __PBR_WATER_UNDERWATER_LIGHT_HLSLI__
 
-// ============================================================================
 // PBR Water - the light in the water around the camera under the surface: shared by the shafts' march
 // (UnderwaterShaftsCS.hlsl) and the composite over the scene (UnderwaterVolume.hlsl). PBRWater::DrawUnderwaterVolume.
 //
@@ -14,14 +13,13 @@
 // depth, scattered towards the camera with a forward-peaked Henyey-Greenstein phase. The sky's light adds without shafts.
 // Steps spread exponentially (dense near the camera) and jittered per pixel and frame.
 // After HPWater's water volumetrics (AshenOneArt/HPWater, MPL-2.0), reimplemented here.
-// ============================================================================
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
-#include "PBRWater/PBRWater.hlsli"
 #include "PBRWater/Optics.hlsli"
+#include "PBRWater/PBRWater.hlsli"
 
 // The shadow helpers sample with the includer's linear sampler.
 #define LinearSampler PBRWater::LinearClampSampler
@@ -49,8 +47,7 @@ float3 UnderwaterScenePoint(float2 pixel, float raw)
 /// horizontal displacement's divergence is the height's curvature over the band's wavenumber, times the choppiness).
 float UnderwaterWaveFocus(float3 p, float depth, float3 toSun)
 {
-	[branch] if (!PBRWater::OceanActive() || Shafts.z <= 0.0)
-		return 1.0;
+	[branch] if (!PBRWater::OceanActive() || Shafts.z <= 0.0) return 1.0;
 	float3 exitPoint = p + toSun * (depth / max(toSun.z, 0.2));
 	float curvature = 0.0;
 	[unroll] for (uint c = 0; c < PBRW_CASCADES; c++)
@@ -71,8 +68,7 @@ void UnderwaterLights(out float3 sun, out float3 sky)
 	sky = Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))));
 }
 
-/// The light the water scatters towards the camera along `viewDirection` over `distance` units (linear, unencoded), in
-/// closed form: the light at the camera's depth everywhere, no shafts.
+/// The light the water scatters towards the camera over `distance` units (linear, unencoded), in closed form: the light at the camera's depth everywhere, no shafts.
 float3 UnderwaterScatteringClosed(float distance)
 {
 	float3 sun, sky;

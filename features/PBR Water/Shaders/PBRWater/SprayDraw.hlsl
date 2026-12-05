@@ -1,22 +1,15 @@
-// ============================================================================
 // PBR Water - sea spray, pass 3: the living particles, drawn after the water. Procedural: no textures.
 //
-// Spray is two things to the eye (Wretborn et al. and the film pipelines split whitewater the same way: spray, mist,
-// foam, bubbles):
-//   droplets  water thrown clear, millimetres to centimetres across. Far below a pixel at any distance, they show as the
-//             streak a droplet draws over the shutter: a capsule along its velocity on screen, at least a pixel wide,
-//             its coverage scaled down with its width below that (a thin line's energy is kept instead of its size).
-//   puffs     the sheet breaking into ligaments and the cloud of fine spray and mist around it: a soft blob whose
-//             density is a Gaussian broken up by value noise, the noise eating into it as it ages, so a puff tears
-//             apart and thins instead of fading as a disc. Each puff has its own noise (its random bits) that drifts
-//             as it lives.
-// Both are lit as the vanilla particles are (Particle.hlsl): the sun after its shadows and the ambient light, with a
-// lighting influence mixing lit and unlit. Water droplets are Mie scatterers: the sun's share is weighted by a
-// Henyey-Greenstein phase function (normalised to the isotropic one), so spray against the sun glows; a puff also takes
-// wrapped diffuse light on a normal bulging towards the eye, so its sunlit side reads as a volume. Soft against the
-// scene's depth (read here: no depth buffer is bound), premultiplied, so an emitter sits anywhere between alpha blended
-// and additive.
-// ============================================================================
+// Two kinds of particle:
+//   droplets  water thrown clear, far below a pixel: drawn as the streak over the shutter, a capsule along the screen
+//             velocity at least a pixel wide, its coverage scaled down below that to keep a thin line's energy.
+//   puffs     the cloud of fine spray and mist: a soft blob, a Gaussian broken up by value noise that eats into it as it
+//             ages. Each puff has its own noise (its random bits), drifting as it lives.
+// Both are lit as the vanilla particles are (Particle.hlsl): the sun after its shadows plus ambient, mixed with unlit by a
+// lighting influence. The sun's share is weighted by a Henyey-Greenstein phase function (Mie scattering, normalised to the
+// isotropic one); a puff also takes wrapped diffuse light on a normal bulging towards the eye. Soft against the scene's
+// depth (read here: no depth buffer is bound), premultiplied, so an emitter sits anywhere between alpha blended and
+// additive.
 
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
@@ -94,10 +87,9 @@ VS_OUTPUT VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float2 extent = radius.xx;
 	float3 axisX = right, axisY = up;
 	uint bits = PBRWaterSpray::ParticleBits(p);
+	float3 across = p.velocity - view * dot(p.velocity, view);  // velocity across the view
+	float acrossSpeed = length(across);
 	if (droplet) {
-		// The streak the droplet draws over the shutter, along its velocity across the view.
-		float3 across = p.velocity - view * dot(p.velocity, view);
-		float acrossSpeed = length(across);
 		float halfWidth = max(radius, 0.75 * pixel);
 		float halfLength = halfWidth + 0.5 * acrossSpeed * em.Render.y;
 		if (acrossSpeed > 1e-3) {
@@ -105,18 +97,15 @@ VS_OUTPUT VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 			axisX = cross(view, axisY);
 		}
 		extent = float2(halfWidth, halfLength);
-		// Thinner than a pixel: the coverage it has. Drawn out into a streak: its light spread along it (square root:
-		// a streak stays visible where a single droplet would be).
+		// Thinner than a pixel: scale by its coverage; a streak spreads its light along it (square root keeps it visible).
 		alpha *= saturate(radius / (0.75 * pixel)) * sqrt(saturate(halfWidth / halfLength));
 		o.shape = float4(halfLength / halfWidth, 0.0, 0.0, 0.0);
 	} else {
-		// A puff smaller than a few pixels is only its colour: kept at two pixels, its density spread over them.
+		// A puff under two pixels is kept at two, its density spread over them.
 		float shown = max(radius, 2.0 * pixel);
 		alpha *= saturate(radius / shown) * saturate(radius / shown);
 		extent = shown.xx;
-		// Drawn out along its motion across the view (the rising streaks of a splash), or turning as it drifts.
-		float3 across = p.velocity - view * dot(p.velocity, view);
-		float acrossSpeed = length(across);
+		// Drawn out along its motion across the view, or turning as it drifts.
 		float stretch = 0.5 * acrossSpeed * em.Render.y;
 		if (stretch > 0.05 * shown) {
 			axisY = across / acrossSpeed;
@@ -226,8 +215,7 @@ float4 PSMain(VS_OUTPUT input) :
 	}
 	else
 	{
-		// A blob with a ragged edge: its outline pushed in and out by noise (domain warping), its inside broken up by the
-		// same noise, which eats into it as it ages, so it tears apart and thins instead of fading as a disc.
+		// A blob with a ragged edge: outline domain-warped by noise, inside broken up by it, more so as it ages.
 		float life = input.shape.x;
 		float detail = saturate(em.Shape.z);
 		float2 q = input.uv * (2.0 + 3.0 * detail) + input.shape.yz + life * float2(0.6, -0.9);
@@ -240,12 +228,11 @@ float4 PSMain(VS_OUTPUT input) :
 		float r = length(warped);
 		float body = (1.0 - smoothstep(0.25, 1.0, r)) * lerp(1.0, saturate(1.8 * n2 - 0.1), 0.6 * detail);
 		float erosion = detail * (0.08 + 0.6 * life * life);
-		// Never a hard edge: a sharp threshold would step along the value noise's cells.
+		// Never a hard edge: a sharp threshold would step along the noise cells.
 		float softness = max(em.Shape.y, 0.15);
 		density = saturate((body - erosion) / softness);
 		density *= density * (3.0 - 2.0 * density);
 		float3 normal = normalize(input.normalWS);
-		// Mostly the scattering's own light: a cloud of droplets is not a lit solid.
 		sunWrap = lerp(0.6, 1.0, saturate((dot(normal, SharedData::DirLightDirection.xyz) + 0.5) / 1.5));
 		// The sky lights a puff from above: its underside, facing the water, is darker.
 		skyShade = 0.75 + 0.25 * saturate(0.5 + 0.5 * normal.z);
@@ -261,7 +248,7 @@ float4 PSMain(VS_OUTPUT input) :
 	if (SharedData::iblSettings.EnableIBL)
 		ambient = ImageBasedLighting::GetDiffuseIBL(ambient, float3(0.0, 0.0, -1.0));
 #	endif
-	// Droplets take the sun through their phase alone; a puff half through it and half as wrapped diffuse light.
+	// Droplets take the sun through their phase alone; a puff half through it and half as wrapped diffuse.
 	float sunShare = droplet ? phase : 0.5 * phase + sunWrap;
 	float3 lit = SunColor(input.positionWS) * sunShare + ambient * skyShade;
 	float3 color = em.Color.rgb * lerp(1.0.xxx, lit, saturate(em.Shade.y));

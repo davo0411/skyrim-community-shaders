@@ -27,16 +27,14 @@ namespace
 
 	/**
 	 * The wave at phase x and stage v: one hump throughout its life, whose crest, faces and height change with the
-	 * stage (the same family as PBRWater::ShoreShapeAt and ShoreHump, which the breaker's curl is drawn over). -
-	 * shoaling (to 0.5): a sinusoid narrows into a peaked crest over long flat troughs, the crest moving towards the
-	 * front
-	 *    of the wave as its front face steepens (cnoidal, then solitary, as Ursell's number grows);
+	 * stage (the same family as PBRWater::ShoreShapeAt and ShoreHump, which the breaker's curl is drawn over).
+	 * - shoaling (to 0.5): a sinusoid narrows into a peaked crest over long flat troughs, the crest moving towards the
+	 *   front of the wave as its front face steepens (cnoidal, then solitary, as Ursell's number grows);
 	 * - breaking (0.5 to 0.72): the crest runs ahead of the wave, to where a plunger's lip comes down and the splash-up
-	 *    rises (Galvin 1969; Peregrine 1983), and loses height;
+	 *   rises (Galvin 1969; Peregrine 1983), and loses height;
 	 * - the bore (from 0.58, formed by 0.80): the hump turns into a turbulent front with a long sloping back (Svendsen
-	 *    1984's roller, about a wave height long), a good deal lower than the wave that broke.
-	 * The crest only ever moves forward. The overturning lip is no part of the table; where the mesh can carry it, the
-	 * shaders turn the crest over (PBRWater::ShoreCurlLip).
+	 *   1984's roller, about a wave height long), a good deal lower than the wave that broke.
+	 * The crest only ever moves forward. The overturning lip is drawn by the shaders (PBRWater::ShoreCurlLip).
 	 */
 	Shape Evaluate(float x, float v)
 	{

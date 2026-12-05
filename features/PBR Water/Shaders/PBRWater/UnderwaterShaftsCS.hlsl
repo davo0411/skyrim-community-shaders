@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the underwater light shafts at half resolution (PBRWater::DrawUnderwaterVolume), denoised as Effects 11's
 // volumetric rays are (BlurVolumetricRaysCS, ApplyVolumetricRaysPS), with a temporal pass before the blur:
 //   (march)   UnderwaterVolume.hlsl MarchPS, a pixel shader (the shadow maps are bound to the pixel stage): one pixel
@@ -10,7 +9,6 @@
 //   BLUR      separable depth-aware blur (compile with HORIZONTAL for the horizontal pass), taps rejected by their
 //             relative distance: Effects 11's kernel, on rgb with the distance in a.
 // The composite upsamples the result jointly with the full-resolution depth (UnderwaterVolume.hlsl).
-// ============================================================================
 
 #include "PBRWater/UnderwaterLight.hlsli"
 

@@ -74,9 +74,10 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	// The grids are built for the main camera: every pass of the main view draws them (depth and motion, surface, point
 	// lights, underwater), each the same vertices. The other views (reflections, cubemaps, the map) see the water small or
 	// not at all, and draw the engine's meshes, as do rivers, interiors and a level's first frame.
-	const bool mainView = state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	const bool mainView = IsMainView(state);
 	// A level's projected grid draws every mesh at that level: the engine's draw rasterises nothing (Tess0.x = 2), and the
 	// first draw at the level in each pass draws the grid in its state instead (RestoreDraw, DrawGrid).
+
 	// The levels the grids take: a lake gets one once its meshes are drawn; a river keeps its meshes and its cells leave the
 	// grid at its level, but at the sea's level (its mouth) the sea's grid draws it.
 	const bool riverMouth = IsRiverMouth(*pass->geometry);
@@ -261,8 +262,7 @@ void PBRWater::BindDrawResources()
 	const GpuData& d = frameData;
 	// These slots are free in every stage of the water shaders (Physical Sky, View Atmosphere and Landscape Seams use
 	// the t110-t127 range, Lighting uses s12-s13).
-	ID3D11SamplerState* linearClamp = linearClampSampler.get();
-	ID3D11SamplerState* samplers[2] = { linearClamp, oceanSampler.get() };
+	ID3D11SamplerState* samplers[2] = { linearClampSampler.get(), oceanSampler.get() };
 	context->VSSetShaderResources(WaterSRVBase, WaterSRVCount, drawSRVs);
 	context->PSSetShaderResources(WaterSRVBase, WaterSRVCount, drawSRVs);
 	context->VSSetSamplers(WaterSamplerBase, 2, samplers);
@@ -287,7 +287,7 @@ void PBRWater::BeginDrawBatch(uint32_t technique)
 	// the surface from below), so the surface draws over its own pixels with its own path through the water.
 	const auto* state = globals::state;
 	const uint32_t pass = DrawPassIndex(technique);
-	const bool mainView = state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	const bool mainView = IsMainView(state);
 	if (mainView && (pass == 0 || pass == 2) && underwaterFrame != state->frameCount) {
 		underwaterFrame = state->frameCount;
 		DrawUnderwaterVolume();
@@ -375,7 +375,7 @@ bool PBRWater::SkipGridPass(const RE::BSRenderPass* pass) const
 	if (!loaded || !settings.EnableTessellation || !pass || !pass->geometry || !pass->shader || pass->shader->shaderType.get() != RE::BSShader::Type::Water)
 		return false;
 	const auto* state = globals::state;
-	const bool mainView = state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	const bool mainView = IsMainView(state);
 	// The batch's technique (BeginTechnique set the descriptor): the grid's first draw in it marked gridPassFrame (SetupDraw).
 	const uint32_t technique = WaterTechnique(state->modifiedVertexDescriptor);
 	if (!mainView || !IsTessellatedTechnique(technique))
@@ -408,7 +408,7 @@ void PBRWater::AfterEnginePass(RE::BSRenderPass* pass, uint32_t technique)
 		return;
 	const auto* state = globals::state;
 	auto* shaderCache = globals::shaderCache;
-	const bool mainView = state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	const bool mainView = IsMainView(state);
 	if (!mainView || !IsStencilTechnique(WaterTechnique(state->modifiedVertexDescriptor)) || !shaderCache->IsEnabled() ||
 		!shaderCache->GetVertexShader(*pass->shader, state->modifiedVertexDescriptor))
 		return;

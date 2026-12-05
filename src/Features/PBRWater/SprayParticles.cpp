@@ -1,4 +1,5 @@
 #include "SprayParticles.h"
+#include "PBRWaterInternal.h"
 #include "Profiling.h"
 #include "WaveModel.h"
 
@@ -17,31 +18,6 @@ namespace
 	constexpr float DegreesToRadians = std::numbers::pi_v<float> / 180.0f;
 	/// Particle (Spray.hlsli): 64 bytes.
 	constexpr UINT ParticleStride = 64;
-
-	std::unique_ptr<Buffer> CreateStructured(UINT stride, UINT count, bool uav, bool append, const char* name)
-	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = stride * count;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = stride;
-		auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.NumElements = count;
-		buffer->CreateSRV(srvDesc);
-		if (uav) {
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-			uavDesc.Format = DXGI_FORMAT_UNKNOWN;
-			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			uavDesc.Buffer.NumElements = count;
-			uavDesc.Buffer.Flags = append ? D3D11_BUFFER_UAV_FLAG_APPEND : 0;
-			buffer->CreateUAV(uavDesc);
-		}
-		return buffer;
-	}
 }
 
 void to_json(nlohmann::json& j, const SprayParticles::Emitter& e)
@@ -117,16 +93,11 @@ void from_json(const nlohmann::json& j, SprayParticles::Emitter& e)
 	SprayParticles::Sanitize(e);
 }
 
-// ============================================================================
-// Emitters
-// ============================================================================
-
 SprayParticles::Emitters SprayParticles::DefaultEmitters()
 {
-	// Many small particles rather than a few large ones: the sheet a breaker throws tears into ligaments and droplets
-	// (droplet streaks), with mist that drifts downwind (large, faint puffs); only the mist is drawn as puffs. Shore
-	// speeds are for a 1 m wave and grow with the square root of its height. Drag k: about 0.0002 / radius (m) for one
-	// droplet; a puff stands for a cloud of them and slows faster; mist, k of a few, hangs and drifts with the wind.
+	// Many small droplets (streaks) plus faint puffs of mist. Shore speeds are for a 1 m wave and grow with the square
+	// root of its height. Drag k: about 0.0002 / radius (m) for one droplet; a puff is a cloud of them and slows faster;
+	// mist (k of a few) hangs and drifts.
 	const float3 mistColor{ 0.95f, 0.97f, 1.0f };
 	return { {
 		{ .SourceKind = Plunge, .ShapeKind = Droplets,  // Breaker Sheet: the splash-up curtain, torn into drops
@@ -412,10 +383,6 @@ SprayParticles::EmitterGpu SprayParticles::ToGpu(const Emitter& e, float amount)
 	return g;
 }
 
-// ============================================================================
-// Resources
-// ============================================================================
-
 void SprayParticles::SetupResources()
 {
 	auto device = globals::d3d::device;
@@ -505,8 +472,8 @@ void SprayParticles::SetupResources()
 
 void SprayParticles::CreatePool(uint32_t size)
 {
-	particles = CreateStructured(ParticleStride, size, true, false, "PBRWater::SprayParticles");
-	alive = CreateStructured(sizeof(uint32_t), size, true, true, "PBRWater::SprayAlive");
+	particles = PBRWaterDetail::CreateStructuredBuffer(ParticleStride, size, "PBRWater::SprayParticles", true, true);
+	alive = PBRWaterDetail::CreateStructuredBuffer(sizeof(uint32_t), size, "PBRWater::SprayAlive", true, true, true);
 	poolSize = size;
 	Reset();
 }
@@ -556,10 +523,6 @@ void SprayParticles::Reset()
 	hasParticles = false;
 	idleTime = 0.0f;
 }
-
-// ============================================================================
-// Simulation
-// ============================================================================
 
 void SprayParticles::Update(const FrameInput& input, const Settings& settings)
 {
@@ -661,21 +624,11 @@ void SprayParticles::Update(const FrameInput& input, const Settings& settings)
 		context->Dispatch((poolSize + 63) / 64, 1, 1);
 	}
 
-	ID3D11ShaderResourceView* nullSrv = nullptr;
-	ID3D11UnorderedAccessView* nullUavs[3] = {};
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetShaderResources(0, 1, &nullSrv);
-	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
+	PBRWaterDetail::ClearComputeStage(context, 1, 3);
 
 	// The living, for the draw's instance count.
 	context->CopyStructureCount(drawArgs->resource.get(), 4, alive->uav.get());
 }
-
-// ============================================================================
-// Draw
-// ============================================================================
 
 void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 {
@@ -684,7 +637,7 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	auto context = globals::d3d::context;
 	PBRWaterProfiling::Scope pass("PBRWater::SprayDraw");
 
-	// Save what the draw changes.
+	PBRWaterDetail::BoundTargets bound(context);
 	winrt::com_ptr<ID3D11InputLayout> savedLayout;
 	D3D11_PRIMITIVE_TOPOLOGY savedTopology{};
 	winrt::com_ptr<ID3D11VertexShader> savedVS;
@@ -707,8 +660,6 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	winrt::com_ptr<ID3D11DepthStencilState> savedDepth;
 	UINT savedStencilRef = 0;
 	winrt::com_ptr<ID3D11RasterizerState> savedRasterizer;
-	ID3D11RenderTargetView* savedRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
-	ID3D11DepthStencilView* savedDSV = nullptr;
 	context->IAGetInputLayout(savedLayout.put());
 	context->IAGetPrimitiveTopology(&savedTopology);
 	context->VSGetShader(savedVS.put(), nullptr, nullptr);
@@ -728,9 +679,8 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	context->OMGetBlendState(savedBlend.put(), savedBlendFactor, &savedSampleMask);
 	context->OMGetDepthStencilState(savedDepth.put(), &savedStencilRef);
 	context->RSGetState(savedRasterizer.put());
-	context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, &savedDSV);
 
-	if (savedRTVs[0]) {
+	if (bound.rtv[0]) {
 		auto* state = globals::state;
 		ID3D11Buffer* perFrame = *globals::game::perFrame.get();
 		ID3D11Buffer* psCbs[3] = { state->permutationCB->CB(), state->sharedDataCB->CB(), state->featureDataCB->CB() };
@@ -754,7 +704,7 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 		ID3D11Buffer* drawBuffer = drawCB->CB();
 
 		// Only the colour target: the depth is read, not tested.
-		context->OMSetRenderTargets(1, savedRTVs, nullptr);
+		context->OMSetRenderTargets(1, bound.rtv, nullptr);
 		context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 		context->OMSetDepthStencilState(depthState.get(), 0);
 		context->RSSetState(rasterizerState.get());
@@ -776,11 +726,10 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 		context->DrawInstancedIndirect(drawArgs->resource.get(), 0);
 	}
 
-	// Restore.
 	ID3D11ShaderResourceView* nullSrvs[4] = {};
 	context->VSSetShaderResources(0, 3, nullSrvs);
 	context->PSSetShaderResources(0, 4, nullSrvs);
-	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
+	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, bound.rtv, bound.dsv);
 	context->IASetInputLayout(savedLayout.get());
 	context->IASetPrimitiveTopology(savedTopology);
 	context->VSSetShader(savedVS.get(), nullptr, 0);
@@ -801,30 +750,13 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	context->OMSetDepthStencilState(savedDepth.get(), savedStencilRef);
 	context->RSSetState(savedRasterizer.get());
 
-	for (auto*& v : savedVSSrvs)
-		if (v)
-			v->Release();
-	for (auto*& v : savedPSSrvs)
-		if (v)
-			v->Release();
-	if (savedSampler)
-		savedSampler->Release();
-	if (savedVSCb)
-		savedVSCb->Release();
-	if (savedVSShared)
-		savedVSShared->Release();
-	if (savedPSPerFrame)
-		savedPSPerFrame->Release();
-	if (savedPSDraw)
-		savedPSDraw->Release();
-	if (savedVSDraw)
-		savedVSDraw->Release();
-	for (auto*& b : savedPSCbs)
-		if (b)
-			b->Release();
-	for (auto*& r : savedRTVs)
-		if (r)
-			r->Release();
-	if (savedDSV)
-		savedDSV->Release();
+	PBRWaterDetail::ReleaseRefs(savedVSSrvs);
+	PBRWaterDetail::ReleaseRefs(savedPSSrvs);
+	PBRWaterDetail::ReleaseRefs(savedPSCbs);
+	PBRWaterDetail::ReleaseRef(savedSampler);
+	PBRWaterDetail::ReleaseRef(savedVSCb);
+	PBRWaterDetail::ReleaseRef(savedVSShared);
+	PBRWaterDetail::ReleaseRef(savedPSPerFrame);
+	PBRWaterDetail::ReleaseRef(savedPSDraw);
+	PBRWaterDetail::ReleaseRef(savedVSDraw);
 }

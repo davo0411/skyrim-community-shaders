@@ -1,7 +1,6 @@
 #ifndef __PBR_WATER_SPRAY_HLSLI__
 #define __PBR_WATER_SPRAY_HLSLI__
 
-// ============================================================================
 // PBR Water - sea spray: the particles the breakers and the sea's whitecaps throw into the air.
 //
 // A GPU particle system in three passes: SprayEmitCS lays particles out over a camera-centred grid where the waves are
@@ -14,7 +13,6 @@
 // variations, NiPSysGravityModifier, NiPSysDragModifier, NiPSysGrowFadeModifier, NiPSysRotationModifier and
 // BSEffectShaderProperty's base colour, soft falloff depth and lighting influence. Their shapes are procedural: droplets
 // as motion streaks, the spray sheet and mist as noise-torn puffs (SprayDraw.hlsl).
-// ============================================================================
 
 namespace PBRWaterSpray
 {

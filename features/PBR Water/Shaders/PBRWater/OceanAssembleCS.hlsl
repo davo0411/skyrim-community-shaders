@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - FFT ocean, step 3: unpack
-// the transforms into the textures the water shaders sample.
+// PBR Water - FFT ocean, step 3: unpack the transforms into the textures the water shaders sample.
 //
 //   Displacement : xyz Lagrangian displacement (units), w dDx/dy
 //   Derivatives  : xy height slopes dDz/dx, dDz/dy; zw compression dDx/dx, dDy/dy
@@ -15,7 +14,6 @@
 //                  It drifts with the wind-driven surface water: the field slides over the cascade by whole texels as the
 //                  drift adds up (FoamShift), so nothing is resampled, and the foam the pixels read (Surface.w) is taken
 //                  between texels at the drift's fraction (FOAM_DRIFT, a second dispatch).
-// ============================================================================
 
 #include "PBRWater/OceanSpectrum.hlsli"
 

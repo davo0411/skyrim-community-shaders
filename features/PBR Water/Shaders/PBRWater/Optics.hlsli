@@ -5,8 +5,7 @@
 #include "PBRWater/Noise.hlsli"
 #include "PBRWater/PBRWater.hlsli"
 
-// ============================================================================ PBR Water - optical properties of the
-// water body, used by the surface shading.
+// PBR Water - optical properties of the water body, used by the surface shading.
 //
 //   Clarity    : suspended sediment ("turbidity") in drifting patches, stirred up by the waves' orbital motion in the
 //                shallows and surf, carried by storms and kicked up by waders. It adds extinction and tints the water
@@ -17,7 +16,6 @@
 //                particles scatter mostly forwards, so murky water still lets light down while blurring the view.
 //   Scattering : Henyey-Greenstein phase function (forward peaked, like ocean particles; Petzold 1972).
 //   Waves      : sunlight transmitted through thin wave crests, coloured by what survives the path through them.
-// ============================================================================
 
 namespace PBRWater
 {
@@ -74,10 +72,6 @@ namespace PBRWater
 		float3 travel = refract(-normalize(float3(toSun.xy, max(toSun.z, 0.02))), float3(0, 0, 1), 1.0 / WaterIOR);
 		return -travel;
 	}
-
-	// ------------------------------------------------------------------------
-	// Clarity (suspended sediment)
-	// ------------------------------------------------------------------------
 
 	/// Turbidity split by where the sediment sits in the water column.
 	struct Turbidity
@@ -139,14 +133,11 @@ namespace PBRWater
 		return H / d * (1.0 - exp(-d / H));
 	}
 
+	/// Turbidity averaged over a column `depth` deep: the mixed part plus the bottom layer's mean.
 	float ColumnTurbidity(Turbidity t, float depth)
 	{
 		return t.mixed + t.bottom * BottomLayerColumnMean(depth);
 	}
-
-	// ------------------------------------------------------------------------
-	// Optical properties
-	// ------------------------------------------------------------------------
 
 	struct WaterOptics
 	{
@@ -223,10 +214,6 @@ namespace PBRWater
 		float3 sky = exp(-o.downwelling * depth / 0.75);
 		return lerp(sky, sun, sunShare);
 	}
-
-	// ------------------------------------------------------------------------
-	// Light transmitted through the water
-	// ------------------------------------------------------------------------
 
 	/**
 	 * Sunlight transmitted through the water: refracted into the far face of the wave, scattered once towards the

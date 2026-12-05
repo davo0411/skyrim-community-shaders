@@ -4,8 +4,7 @@
 #include "PBRWater/PBRWater.hlsli"
 #include "PBRWater/Shading.hlsli"
 
-// ============================================================================ PBR Water - the deferred surface's
-// material (SurfaceMaterialCS.hlsl writes it, Water.hlsl's lighting reads it).
+// PBR Water - the deferred surface's material (SurfaceMaterialCS.hlsl writes it, Water.hlsl's lighting reads it).
 //
 // SurfaceMaterialCS evaluates the waves, shore train and foam coverage once per recorded water pixel
 // (PBRWater::EvaluateSurface) and keeps what the lighting reads of them, so the lighting pixel shader (Water.hlsl,

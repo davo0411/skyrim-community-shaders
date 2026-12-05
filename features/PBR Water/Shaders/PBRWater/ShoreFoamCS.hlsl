@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - what the shore waves bring the surf simulation each frame, and where they throw spray.
 //
 // For the surf simulation (SwashStepCS): the bed, how far the simulation takes the train's waves here and gives up its own
@@ -29,8 +28,7 @@ RWTexture2D<float4> Prep : register(u1);
 /// bore's roller (0..1 each), z the surface (units above the still water), w the crest's height (m).
 RWTexture2D<float4> SpraySource : register(u2);
 
-/// Deepest water the surf simulation holds (m): deeper, the train alone is the water in any sea, and the time step
-/// shrinks with the depth.
+/// Deepest water the surf simulation holds (m); deeper, the train alone is the water.
 static const float SwashDepthCap = 6.0;
 /// No ground: a wall (m).
 static const float SwashWall = 1000.0;
@@ -66,7 +64,7 @@ static const float SwashWall = 1000.0;
 	float4 spray = 0.0;
 	[branch] if (ctx.train > 0.0)
 	{
-		// Only its displacement is wanted (the lean below): no foam profile.
+		// Only the displacement is wanted here (for the lean below).
 		PBRWater::ShoreTrain train = PBRWater::ShoreWaves(positionWS, ctx, TexelSize, false, false);
 		// What the surf simulation takes: the train's surface and breaker foam growth where it is drawn over this texel. The
 		// simulation is a height field on the ground and the train a surface displaced from its rest position: the
@@ -88,15 +86,14 @@ static const float SwashWall = 1000.0;
 			drawnHere.displacement.z, crestMetres);
 	}
 
-	// Each wave comes in a little turned of its own (its crests bend with the bed and the swell's spread), so neighbouring
-	// uprushes cross on the beach.
+	// Each wave is turned a little on its own, so neighbouring uprushes cross on the beach.
 	float2 coast = PBRWater::CoastPoint(absXY, ctx.shore);
 	float whole;
 	float cycles = PBRWater::ShoreCycles(ctx.shore, coast, PBRWater::Shore2.x, whole);
 	float turn = 0.35 * (frac(sin((whole + floor(cycles)) * 12.9898 + dot(floor(coast / 2048.0), float2(4.1, 7.3))) * 43758.5453) - 0.5);
 	float2 travel = float2(dir.x * cos(turn) - dir.y * sin(turn), dir.x * sin(turn) + dir.y * cos(turn));
 
-	// A non-finite value would spread over the grid: zeroed.
+	// Non-finite values would spread over the grid.
 	if (!(abs(trainLevel) < 1e30))
 		trainLevel = 0.0;
 	Foam[id.xy] = float4(0.0, travel, trainFoam);

@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the surf simulation's active tiles (ShoreSimulation::UpdateFoam).
 //
 // After a frame's first step (SwashStepCS over the whole grid), most of the grid steps to the same state again and again:
@@ -8,7 +7,6 @@
 //   SWASH_TILES_LIST  one thread per tile: appends it when a busy tile lies within Radius tiles. Water moves at most a
 //                     cell a step (a quarter of one at the velocity cap), so a radius of ceil(steps / 8) tiles keeps it
 //                     inside the active tiles for the whole frame.
-// ============================================================================
 
 cbuffer SwashTilesCB : register(b0)
 {

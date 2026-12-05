@@ -1,10 +1,8 @@
 #ifndef __PBR_WATER_COMPUTE_TESSELLATION_HLSLI__
 #define __PBR_WATER_COMPUTE_TESSELLATION_HLSLI__
 
-// ============================================================================
 // PBR Water - the projected grid's vertices (ProjectedGridCS.hlsl, Water.hlsl CachedVertexFrom). They are evaluated once
 // a frame and drawn by every pass of the frame that draws the grid.
-// ============================================================================
 
 namespace PBRWaterTess
 {

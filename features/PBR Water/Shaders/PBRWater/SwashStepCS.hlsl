@@ -1,29 +1,24 @@
-// ============================================================================ PBR Water - the surf simulation: every
-// broken wave's own water through the inner surf and up the beach.
+// PBR Water - the surf simulation: every broken wave's own water through the inner surf and up the beach.
 //
-// A broken wave runs in as a bore, meets the previous backwash, collapses at the waterline and sends a thin sheet up
-// the beach that slows and drains back (Shen & Meyer 1963; Hibberd & Peregrine 1979: the nonlinear shallow water
-// equations, the bore as their shock). Simulated on a camera-centred grid.
+// A broken wave runs in as a bore, collapses at the waterline and sends a thin sheet up the beach that drains back
+// (Shen & Meyer 1963; Hibberd & Peregrine 1979: nonlinear shallow water equations, the bore as their shock), on a
+// camera-centred grid.
 //
-// The scheme is Stelling & Duinmeijer's (2003), as in SWASH and XBeach: depths at cell centres, velocities at the
-// faces, momentum advected in conservation form and the depth carried by the upwind cell's. It keeps the momentum
-// balance across a bore (right speed, two cells sharp), never makes a depth negative, holds still water at rest over
-// any bed, and lets a thin sheet climb a slope on its own momentum.
+// The scheme is Stelling & Duinmeijer's (2003), as in SWASH and XBeach: depths at cell centres, velocities at the faces,
+// momentum advected in conservation form with the upwind cell's depth.
 //
-// Two halves a step, in one pass: the momentum half moves the face velocities under the old depths; the continuity half
-// moves the depths and foam with the new velocities, soaks the sheet into the sand, and makes and decays the foam. Each
-// 8 x 8 group reads the old state around its tile into group memory (two cells beyond it), moves the velocities of its
-// cells and of the row and column behind them, then its own depths. The state is read from one texture and written to
-// the other. A frame's first step covers the whole grid; with SWASH_TILES the later ones cover only the tiles
-// SwashTilesCS listed.
+// Two halves a step in one pass: the momentum half moves the face velocities under the old depths; the continuity half
+// moves depths and foam with the new velocities, infiltrates the sheet and makes and decays foam. Each 8 x 8 group reads
+// the old state around its tile (two cells beyond) into group memory, moves the velocities of its cells and of the row and
+// column behind them, then its own depths. A frame's first step covers the whole grid; with SWASH_TILES the later ones
+// cover only the tiles SwashTilesCS listed.
 //
 // The waves come in through the hand-over (PBRWater::SurfSharesAt, laid out by ShoreFoamCS): the simulation takes the
-// train's incoming Riemann invariant, u + 2 sqrt(g h) along the waves' travel, and keeps its own outgoing one, u - 2
-// sqrt(g h), so what the beach sends back leaves freely (Van Dongeren & Svendsen 1997). Further out, where the train
-// alone is the water, the state is the train's.
+// train's incoming Riemann invariant u + 2 sqrt(g h) along the travel and keeps its own outgoing u - 2 sqrt(g h), so what
+// the beach sends back leaves freely (Van Dongeren & Svendsen 1997). Where the train alone is the water, the state is the
+// train's.
 //
 // State: x depth (m), y velocity through the east face, z through the north face (m/s), w foam per area (0..1).
-// ============================================================================
 
 #include "PBRWater/PBRWater.hlsli"
 
@@ -46,14 +41,12 @@ RWTexture2D<float4> Target : register(u0);
 static const float G = PBRWater::GravityMetres;
 /// A cell shallower than this (m) sends no water on.
 static const float DryDepth = 1e-4;
-/// Manning's roughness of the bed (s/m^1/3): sand, 0.02 (the range the swash models use). Its drag grows as the sheet
-/// thins, which is what stops the last of the backwash. Swash Linger multiplies the drag.
+/// Manning's roughness of the bed (s/m^1/3): sand. Its drag grows as the sheet thins, which stops the last of the
+/// backwash. Swash Linger multiplies the drag.
 static const float Manning = 0.02;
-/// How fast the sand above the still water soaks up the sheet over it (m/s): the hydraulic conductivity of a medium to
-/// coarse beach sand. It takes the last millimetres the drag has stopped.
+/// How fast sand above the still water soaks up the sheet (m/s): hydraulic conductivity of medium to coarse sand.
 static const float Infiltration = 0.001;
-/// Foam stranded on the sand drains into it within a few seconds (s): long enough for the swash mark to show where the
-/// uprush reached.
+/// Lifetime of foam stranded on the sand (s).
 static const float StrandedLifetime = 2.5;
 
 /// The share of the water a bore's whitewater leaves covered once its bubble plume has degassed: the surf's residual
@@ -97,8 +90,8 @@ float4 LoadPrep(int2 c)
 	return Prep.Load(int3(Clamped(c), 0));
 }
 
-/// The water in cell `c` before the step. Where the grid has just scrolled in (the frame's first step), at rest over the
-/// bed. Outside the grid, the edge cell's.
+/// The water in cell `c` before the step: at rest over the bed where the grid has just scrolled in, the edge cell's
+/// outside the grid.
 float4 LoadSourceState(int2 c)
 {
 	c = Clamped(c);
@@ -109,14 +102,13 @@ float4 LoadSourceState(int2 c)
 	return state;
 }
 
-/// The group's tile: its first cell. The old state is held from two cells before it to two after (12 x 12), the state
-/// after the momentum half from one cell before it to its last (9 x 9).
+/// The group's tile: its first cell. OldState covers two cells either side of it (12 x 12), Moved one before to its last
+/// (9 x 9).
 static int2 TileOrigin;
 groupshared float4 OldState[12][12];
 groupshared float4 Moved[9][9];
 
-/// The old state of cell `c` (LoadSourceState), from group memory: `c` within two cells of the tile, or a cell the clamp
-/// to the grid brings there.
+/// The old state of cell `c` (LoadSourceState) from group memory; `c` within two cells of the tile.
 float4 LoadState(int2 c)
 {
 	int2 l = Clamped(c) - TileOrigin + 2;
@@ -124,10 +116,9 @@ float4 LoadState(int2 c)
 }
 
 /**
- * The hand-over, in the Riemann invariants along the waves' travel: the incoming one, u + 2c, is drawn to the train's, the
- * outgoing one, u - 2c, kept (drawn to the still water's only further out). The train's water moves as a simple wave
- * running shorewards over still water, u = 2 (sqrt(g h) - sqrt(g d)): any other velocity splits each wave in two, one
- * half running back out to sea.
+ * The hand-over in the Riemann invariants along the travel: the incoming one, u + 2c, is drawn to the train's, the
+ * outgoing one, u - 2c, kept. The train's water is a simple wave running shorewards over still water,
+ * u = 2 (sqrt(g h) - sqrt(g d)); any other velocity splits each wave in two.
  * @param along    the water's velocity along the waves' travel (m/s)
  * @param depth    its depth (m)
  * @param bed      the bed (m above the still water)
@@ -170,7 +161,6 @@ float2 TrainState(float bed, float level)
  */
 float FaceVelocity(float uP, float uBack, float uFore, float hBack, float hC, float hN, float hFore, float etaC, float etaN, float across, float uLeft, float uRight, float dx)
 {
-	// The discharge through each face: the velocity times the depth of the cell the water comes from.
 	float qP = uP * (uP > 0.0 ? hC : hN);
 	float qBack = uBack * (uBack > 0.0 ? hBack : hC);
 	float qFore = uFore * (uFore > 0.0 ? hN : hFore);
@@ -183,10 +173,10 @@ float FaceVelocity(float uP, float uBack, float uFore, float hBack, float hC, fl
 	float advection = ((qN * uN - qC * uC) - uP * (qN - qC)) / (dx * depth);
 	float crosswise = across * (across > 0.0 ? uP - uLeft : uRight - uP) / dx;
 	float u = uP - Dt * (advection + crosswise + G * (etaN - etaC) / dx);
-	// No water comes out of a dry cell: over a bed above the level beside it, the face stays shut.
+	// A dry cell sends nothing out.
 	if ((u > 0.0 && hC <= DryDepth) || (u < 0.0 && hN <= DryDepth))
 		u = 0.0;
-	// The bed's drag (Manning), implicit: it stops a thin sheet, it never turns it round.
+	// Manning drag, implicit: it stops a thin sheet, never reverses it.
 	float wet = max(u > 0.0 ? hC : hN, 0.005);
 	float drag = G * Manning * Manning * max(PBRWater::Shore3.x, 1.0) / pow(wet, 4.0 / 3.0);
 	return u / (1.0 + Dt * drag * length(float2(u, across)));
@@ -209,7 +199,7 @@ float4 MomentumAt(int2 c)
 
 	float4 sE = LoadState(c + int2(1, 0));
 	float4 sN = LoadState(c + int2(0, 1));
-	// Dry here and beyond both faces: nothing moves. Most of the grid's beach is this.
+	// Dry here and beyond both faces: nothing moves.
 	[branch] if (max(s.x, max(sE.x, sN.x)) <= DryDepth) return float4(s.x, 0.0, 0.0, s.w);
 
 	float4 sW = LoadState(c - int2(1, 0));
@@ -226,7 +216,6 @@ float4 MomentumAt(int2 c)
 	float u = FaceVelocity(s.y, sW.y, sE.y, sW.x, s.x, sE.x, sEE.x, eta, sE.x + prepE.x, vAtEast, sS.y, sN.y, dx);
 	float v = FaceVelocity(s.z, sS.z, sN.z, sS.x, s.x, sN.x, sNN.x, eta, sN.x + prepN.x, uAtNorth, sW.z, sE.z, dx);
 
-	// The hand-over at each face: the water's velocity along the waves' travel takes the train's incoming invariant.
 	float2 sharesE = 0.5 * (prep.yz + prepE.yz);
 	[branch] if (sharesE.x + sharesE.y > 0.0 && prepE.x < Wall)
 	{
@@ -240,7 +229,7 @@ float4 MomentumAt(int2 c)
 		v += dir.y * (HandOver(along, 0.5 * (s.x + sN.x), 0.5 * (prep.x + prepN.x), 0.5 * (prep.w + prepN.w), sharesN.x, sharesN.y).x - along);
 	}
 
-	// Within a quarter of a cell a step: then a cell cannot send out more water than it holds, whatever its four faces do.
+	// At most a quarter of a cell a step, so a cell cannot send out more water than it holds.
 	float fastest = min(9.0, 0.24 * dx / max(Dt, 1e-5));
 	float2 velocity = clamp(float2(u, v), -fastest, fastest);
 	if (!all(abs(velocity) < 1e30))
@@ -255,11 +244,17 @@ float4 LoadMoved(int2 c)
 	return Moved[l.y][l.x];
 }
 
-/// The depth and foam after the momentum half at cell `c` (x and w: it moves neither), for any cell within two of the
-/// tile. Only the continuity half's east and north neighbours, of which it reads nothing else.
+/// The depth and foam (x, w) after the momentum half at cell `c`; the momentum half moves neither. For the continuity
+/// half's east and north neighbours, of which it reads only these.
 float4 LoadMovedDepth(int2 c)
 {
 	return LoadPrep(c).x > Wall ? 0.0 : LoadState(c);
+}
+
+/// The foam carried per depth of water in a cell's state.
+float FoamPerDepth(float4 s)
+{
+	return s.w / max(s.x, 0.002);
 }
 
 /// The continuity half at cell `c` (in the grid), from the state after the momentum half.
@@ -288,16 +283,15 @@ float4 ContinuityAt(int2 c)
 	[branch] if (bed >= 0.0 && s.w < 0.01 && max(max(s.x, sE.x), max(max(sW.x, sN.x), sS.x)) < 1e-5) return 0.0;
 
 	float dx = TexelSize * PBRWater::MetresPerUnit;
-	// The discharge through each face: the new velocity times the depth of the cell the water comes from. The foam rides
-	// the water out of the cell it leaves (its share per depth there).
+	// Discharge through each face; the foam rides the water out of the cell it leaves (its share per depth there).
 	float qE = s.y * (s.y > 0.0 ? s.x : sE.x);
 	float qW = sW.y * (sW.y > 0.0 ? sW.x : s.x);
 	float qN = s.z * (s.z > 0.0 ? s.x : sN.x);
 	float qS = sS.z * (sS.z > 0.0 ? sS.x : s.x);
-	float fE = qE * (s.y > 0.0 ? s.w / max(s.x, 0.002) : sE.w / max(sE.x, 0.002));
-	float fW = qW * (sW.y > 0.0 ? sW.w / max(sW.x, 0.002) : s.w / max(s.x, 0.002));
-	float fN = qN * (s.z > 0.0 ? s.w / max(s.x, 0.002) : sN.w / max(sN.x, 0.002));
-	float fS = qS * (sS.z > 0.0 ? sS.w / max(sS.x, 0.002) : s.w / max(s.x, 0.002));
+	float fE = qE * FoamPerDepth(s.y > 0.0 ? s : sE);
+	float fW = qW * FoamPerDepth(sW.y > 0.0 ? sW : s);
+	float fN = qN * FoamPerDepth(s.z > 0.0 ? s : sN);
+	float fS = qS * FoamPerDepth(sS.z > 0.0 ? sS : s);
 	float depth = max(s.x - (Dt / dx) * (qE - qW + qN - qS), 0.0);
 	float foam = max(s.w - (Dt / dx) * (fE - fW + fN - fS), 0.0);
 
@@ -306,8 +300,8 @@ float4 ContinuityAt(int2 c)
 	// the backwash also converge without a bore. Its share breaking is the surface's compression: the Jacobian
 	// 1 - breaking under the open sea's rule (PBRWater::BiasedJacobian).
 	float converging = -(s.y - sW.y + s.z - sS.z);
-	// The step is in the water's level between wet cells: the depth alone steps with every sloping bed, and a dry
-	// cell's level is its ground.
+	// The step is in the level between wet cells (depth alone steps with every sloping bed); a dry cell's level is its
+	// ground.
 	float level = s.x + bed;
 	float levelE = sE.x > 0.01 ? sE.x + LoadPrep(c + int2(1, 0)).x : level;
 	float levelW = sW.x > 0.01 ? sW.x + LoadPrep(c - int2(1, 0)).x : level;
@@ -316,7 +310,7 @@ float4 ContinuityAt(int2 c)
 	float jump = s.x > 0.01 ? max(abs(levelE - levelW), abs(levelN - levelS)) : 0.0;
 	float breaking = saturate(4.0 * converging / max(sqrt(G * depth), 0.3) - 0.2) * smoothstep(0.02, 0.08, jump);
 
-	// The sand soaks the sheet up where it lies above the still water (below it, the ground is saturated by the sea).
+	// Sand above the still water soaks the sheet up; below it the ground is saturated.
 	if (bed > 0.0)
 		depth = max(depth - Infiltration * Dt, 0.0);
 
@@ -341,14 +335,12 @@ float4 ContinuityAt(int2 c)
 void Step(uint2 tile, uint2 thread, uint index)
 {
 	TileOrigin = int2(tile * 8);
-	// The old state, two cells around the tile: 144 cells by 64 threads.
 	for (uint i = index; i < 144; i += 64) {
 		int2 l = int2(i % 12, i / 12);
 		OldState[l.y][l.x] = LoadSourceState(TileOrigin - 2 + l);
 	}
 	GroupMemoryBarrierWithGroupSync();
-	// The momentum half for the tile and the column and row behind it (the faces the continuity half reads there), at the
-	// cells the clamp to the grid finds there.
+	// The momentum half for the tile and the column and row behind it (faces the continuity half reads there).
 	for (uint j = index; j < 81; j += 64) {
 		int2 l = int2(j % 9, j / 9);
 		Moved[l.y][l.x] = MomentumAt(Clamped(TileOrigin - 1 + l));

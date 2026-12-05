@@ -5,7 +5,6 @@
 #include "PBRWater/Foam.hlsli"
 #include "PBRWater/Optics.hlsli"
 
-// ============================================================================
 // PBR Water - pixel shading helpers.
 //
 //   Surface   : FFT wave normals, trilinear / anisotropically filtered over the pixel footprint; the
@@ -106,10 +105,6 @@ namespace PBRWater
 		alpha = sqrt(alpha * alpha + 2.0 * slopeVariance);
 		return saturate(sqrt(alpha));
 	}
-
-	// ------------------------------------------------------------------------
-	// Wind on the surface
-	// ------------------------------------------------------------------------
 
 	/**
 	 * Wind speed (m/s) just above the water. Close to the upwind shore (short fetch) the water lies in the lee, where the

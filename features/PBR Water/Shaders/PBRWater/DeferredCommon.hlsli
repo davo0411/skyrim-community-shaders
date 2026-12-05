@@ -29,6 +29,16 @@ bool PBRWaterRecordHolds(uint tag, float depth)
 	return ((PBRWaterDepthBits(depth) - (tag >> 16) + 1) & 0xFFFF) <= 2;
 }
 
+/// One corner (vertex 0-5 of two triangles) of the tile packed as x | y << 16, `tile` pixels a side, in clip space over a
+/// target of `viewport` pixels.
+float4 PBRWaterTileCorner(uint packed, uint vertexID, float tile, float2 viewport)
+{
+	static const float2 Corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
+	float2 pixel = (float2(packed & 0xFFFF, packed >> 16) + Corners[vertexID % 6]) * tile;
+	float2 ndc = min(pixel / viewport, 1.0) * 2.0 - 1.0;
+	return float4(ndc.x, -ndc.y, 0.0, 1.0);
+}
+
 /// Camera-relative position on the screen at pixel `pixel` (its centre at + 0.5) with depth `depth`, on a record of
 /// `size` pixels.
 float3 PBRWaterUnproject(float2 pixel, float depth, float2 size)

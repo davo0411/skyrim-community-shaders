@@ -6,24 +6,20 @@
 
 namespace PBRWater
 {
-	// ------------------------------------------------------------------------
 	// Shore wave train
 	//
-	// After Fluid Flux 2's coastline waves (Imaginary Blend; DaiZiLing's HLSL port, Flux2-Shoreline-Wave-HLSL). Near
-	// the shore the sea is one train of its dominant waves running over a coastline map (ShoreField) that holds the
-	// travel time tau from each point to the waterline (eikonal |grad tau| = 1 / c(h)): the crests slow, close up over
-	// shoals, refract towards the depth contours and wrap into bays.
+	// After Fluid Flux 2's coastline waves (Imaginary Blend; DaiZiLing's HLSL port, Flux2-Shoreline-Wave-HLSL). Near the
+	// shore the sea is one train of its dominant waves over a coastline map (ShoreField) holding the travel time tau from
+	// each point to the waterline (eikonal |grad tau| = 1 / c(h)), so crests refract towards the depth contours.
 	//
-	// The phase is cut into whole waves, each shaped by one lookup of the profile (ShoreProfile.h) by phase and stage.
-	// The stage is the wave's height against the depth under its own crest, so a wave peaks as it shoals, pitches over
-	// and collapses into a bore at its limit (McCowan 1894), on a bar as well as on the beach. The profile is flat
-	// where one wave ends, so neighbouring waves can differ without a step.
+	// The phase is cut into whole waves, each shaped by one lookup of the profile (ShoreProfile.h) by phase and stage, the
+	// wave's height against the depth under its own crest: it peaks as it shoals, pitches over and collapses into a bore at
+	// its limit (McCowan 1894). The profile is flat where one wave ends, so neighbours can differ without a step.
 	//
 	// Mirrored on the CPU for swimming, buoyancy and floating objects (WaveModel.cpp ShoreTrain).
-	// ------------------------------------------------------------------------
 
-	/// A wave's water is carried forward by its wavelength times the profile, but by no more than this many wave heights:
-	/// small waves over a long period compress, they do not fold. Mirrors PBRWaterModel::ShoreForwardHeights.
+	/// The most wave heights a wave's water is carried forward by (else small long-period waves would fold). Mirrors
+	/// PBRWaterModel::ShoreForwardHeights.
 	static const float ShoreForwardHeights = 16.0;
 
 	/// The nearest point of the waterline (absolute units): along the direction of travel, by the signed distance.
@@ -33,11 +29,10 @@ namespace PBRWater
 	}
 
 	/**
-	 * One wave's height as a factor on the sea's (mean ~1): a slow group envelope by the wave's number times a
-	 * memoryless Rayleigh draw (Longuet-Higgins 1952, 1984). Waves of different heights break at different depths,
-	 * which spreads the break points over the surf zone (Thornton and Guza 1983). The draw varies along the coast over
-	 * a crest length (ShoreCrestLength; Baker et al. 2023, Nuss et al. 2023), so stretches of one crest break at
-	 * different distances. Depends only on the wave's number and the waterline point. Mirrors PBRWaterModel::ShoreSet.
+	 * One wave's height as a factor on the sea's (mean ~1): a slow group envelope times a memoryless Rayleigh draw
+	 * (Longuet-Higgins 1952, 1984), spreading the break points over the surf zone (Thornton and Guza 1983). The draw varies
+	 * along the coast over a crest length (ShoreCrestLength; Baker et al. 2023, Nuss et al. 2023). Depends only on the
+	 * wave's number and the waterline point. Mirrors PBRWaterModel::ShoreSet.
 	 * @param coast the waterline the wave runs to (CoastPoint)
 	 * @param index the wave's number (ShoreWaveAt)
 	 */
@@ -71,17 +66,16 @@ namespace PBRWater
 	/// The phase of a wave at which the depth it answers to is read: where its crest stands as it breaks. Mirrors
 	/// PBRWaterModel::ShoreCrestReference.
 	static const float ShoreCrestReference = 0.32;
-	/// The least a bore's front stands over the bed as it reaches the waterline (units): about u0^2 / 9g for uprushes
-	/// of a few metres a second (Shen and Meyer 1963). Only seen where no surf simulation takes the wave over.
+	/// The least a bore's front stands over the bed at the waterline (units): about u0^2 / 9g (Shen and Meyer 1963). Only
+	/// seen where no surf simulation takes the wave over.
 	static const float ShoreBoreFloor = 0.25 * UnitsPerMetre;
-	/// Over this height above the still water (units) the shore waves end: up the beach the water is the surf
+	/// Over this height above the still water (units) the shore waves end; up the beach the water is the surf
 	/// simulation's (ComposeSurf).
 	static const float ShoreTrainLanding = 0.1 * UnitsPerMetre;
 
 	/**
-	 * The phase of a wave's crest at stage `stage`: it moves forward as the wave shoals (0.5 to 0.32) and, as it
-	 * breaks, runs ahead to where a plunger's lip lands and the bore's front forms (0.16). Mirrors Evaluate in
-	 * ShoreProfile.cpp and PBRWaterModel's ShoreCrestPhase.
+	 * The phase of a wave's crest at stage `stage`: it moves forward as the wave shoals (0.5 to 0.32) and, as it breaks,
+	 * to where the bore's front forms (0.16). Mirrors Evaluate in ShoreProfile.cpp and PBRWaterModel's ShoreCrestPhase.
 	 */
 	float ShoreCrestPhase(float stage)
 	{
@@ -89,10 +83,9 @@ namespace PBRWater
 	}
 
 	/**
-	 * How far the crests run ahead of or behind a straight front along the coast (waves): long, slowly drifting bends,
-	 * so stretches of beach break at different times. Depends on the waterline point and the clock only; each term
-	 * turns over a whole number of times per wrap of the clock (1024 waves). Shore1.x scales it. Mirrors
-	 * PBRWaterModel::ShoreWobble.
+	 * How far the crests run ahead of or behind a straight front along the coast (waves): long, slowly drifting bends.
+	 * Depends on the waterline point and the clock only; each term turns a whole number of times per wrap of the clock
+	 * (1024 waves). Shore1.x scales it. Mirrors PBRWaterModel::ShoreWobble.
 	 * @param coast the waterline the wave runs to (CoastPoint)
 	 * @param clock the shore clock (rad)
 	 */
@@ -132,14 +125,20 @@ namespace PBRWater
 
 	/**
 	 * The phase step of the tent that low-passes the breaker's shape to sampling `scale` (units) on a wave of `wavelength`
-	 * (units): taps a spacing apart zero the shape's components at the sampling's Nyquist rate. Seen at a grazing angle the
-	 * grid's cells are long along the view; a crest sharper than one of them snaps from row to row and draws as a row of
-	 * teeth along it. 0 where the table's own resolution is finer.
+	 * (units): taps a spacing apart zero the shape's components at the sampling's Nyquist rate, so a crest sharper than a
+	 * grazing grid cell does not draw as a row of teeth. 0 where the table's own resolution is finer.
 	 */
 	float ShoreTentStep(float scale, float wavelength)
 	{
 		float h = min(scale / max(wavelength, 1e-3), 0.25);
 		return h > 1.0 / 256.0 ? h : 0.0;
+	}
+
+	/// 0..1 share of waves of wavenumber `k` (rad/unit) that sampling `scale` (units) can carry: 1 up to the Nyquist limit
+	/// (k scale = pi / 2), 0 from k scale = pi.
+	float ShoreScaleFade(float k, float scale)
+	{
+		return smoothstep(Math::PI, 0.5 * Math::PI, k * scale);
 	}
 
 	/// ShoreProfileAt low-passed over the phase step `h` (ShoreTentStep).
@@ -192,7 +191,7 @@ namespace PBRWater
 			float travelled = (1.0 - depthShare) / (index * m);
 			float plunge = max(4.0 - 9.25 * m, 2.0) * lerp(0.35, 1.0, plunging);
 			float transition = 0.5 * plunge;
-			// Where the bore has formed, as a share of the breaking depth, and the stage running to 1 at the waterline.
+			// Where the bore has formed (share of the breaking depth); the stage runs to 1 at the waterline.
 			float formed = 1.0 - (plunge + transition) * index * m;
 			if (travelled < plunge)
 				stage = 0.5 + 0.16 * travelled / plunge;
@@ -214,14 +213,14 @@ namespace PBRWater
 		return smoothstep(0.35, 0.6, iribarren) * (1.0 - smoothstep(2.0, 3.3, iribarren));
 	}
 
-	/// How far a full onshore (+1) or offshore (-1) wind moves the breaker type, as a share of the surf similarity. Mirrors PBRWaterModel::ShoreWindPlunge.
+	/// How far a full onshore (+1) or offshore (-1) wind moves the breaker type, as a share of the surf similarity.
+	/// Mirrors PBRWaterModel::ShoreWindPlunge.
 	static const float ShoreWindPlunge = 0.3;
 
 	/**
-	 * The surf similarity the breakers take their type from: the beach's, moved by the wind. Onshore wind pushes the
-	 * crest over early into a spiller, offshore wind holds the face up into a plunger (Douglass 1990; Feddersen and
-	 * Fincham 2023). Whether waves break here at all (WaveContext::beach) stays the beach's. Mirrors
-	 * PBRWaterModel::ShoreBreakerIribarren.
+	 * The surf similarity the breakers take their type from: the beach's, moved by the wind (onshore makes spillers,
+	 * offshore plungers: Douglass 1990; Feddersen and Fincham 2023). Whether waves break at all (WaveContext::beach)
+	 * stays the beach's. Mirrors PBRWaterModel::ShoreBreakerIribarren.
 	 */
 	float ShoreBreakerIribarren(WaveContext ctx)
 	{
@@ -242,11 +241,10 @@ namespace PBRWater
 	}
 
 	/**
-	 * A breaking wave's height (m) once it is a bore, from its height `height` under the breaker limit (gamma h, gamma
-	 * up to 1.2). The bore is lower (the profile's collapse leaves 0.58 of the height at its front), saturates at a
-	 * share of the depth in the inner surf (ShoreSaturatedShare), and ends at the waterline with a front a share of the
-	 * breaker's height that runs on as the swash (Shen and Meyer 1963; Peregrine and Williams 2001). Comes in with the
-	 * bore (stage 0.66 to 0.80). Mirrors PBRWaterModel::ShoreBoreHeight.
+	 * A breaking wave's height (m) once it is a bore, from its height `height` under the breaker limit (gamma h). The bore
+	 * is lower (0.58 of the height at its front), saturates at a share of the depth in the inner surf
+	 * (ShoreSaturatedShare), and ends at the waterline with a front that runs on as the swash (Shen and Meyer 1963;
+	 * Peregrine and Williams 2001). Comes in with the bore (stage 0.66 to 0.80). Mirrors PBRWaterModel::ShoreBoreHeight.
 	 * @param ratio shoaled height over the breaker limit (> 1: broken)
 	 * @param depth still water depth under the crest (m)
 	 */
@@ -256,8 +254,7 @@ namespace PBRWater
 		{
 			float breakerHeight = index * depth * pow(abs(ratio), 0.8);  // H_b: the limit at the break point's depth
 			float saturated = ShoreSaturatedShare(slope) * depth;
-			// The front is held up only while there is water for it: over the last few decimetres the bore collapses
-			// into the swash.
+			// Over the last few decimetres the bore collapses into the swash.
 			float front = max(saturated, 0.15 * breakerHeight * smoothstep(0.05, 0.4, depth)) / ShoreBoreCrest;
 			height = lerp(height, front, smoothstep(0.66, 0.80, stage));
 		}
@@ -314,11 +311,11 @@ namespace PBRWater
 		float crestDepth = max(ShoreCrestDepth(absXY + ray.direction * ((o.phase - ShoreCrestReference) * o.wavelength), ctx.depth * MetresPerUnit), 0.05);
 		float deep = ShoreDeepHeight(ctx) * ShoreSet(coast, o.index);
 		float shoaled = deep * ShoalingCoefficient(omega, crestDepth);
-		// An onshore wind makes the wave break earlier (a lower breaker index), an offshore wind later (ShoreWindBreaking).
+		// Onshore wind lowers the breaker index, offshore raises it (ShoreWindBreaking).
 		float index = ShoreBreakerIndex(ctx.shore.slope, min(shoaled, ShoreBreakerLimit * crestDepth), Math::TAU / omega) * (1.0 - ShoreWindBreaking * ctx.onshoreWind);
 		float limit = index * crestDepth;
 		o.height = min(min(shoaled, limit), ShoreSteepestWave * o.wavelength * MetresPerUnit);
-		// Rock faces and cliffs: the waves surge against them and go back, they stay short of breaking.
+		// Rock faces and cliffs: waves surge and go back short of breaking.
 		o.stage = min(ShoreBreakerStage(shoaled / limit, ctx.shore.slope, index, ShoreBreakerPlunging(ShoreBreakerIribarren(ctx))), lerp(0.42, 1.0, ctx.beach));
 		o.height = ShoreBoreHeight(o.height, o.stage, shoaled / limit, ctx.shore.slope, index, crestDepth);
 
@@ -334,12 +331,10 @@ namespace PBRWater
 		return smoothstep(0.02, 0.4, ctx.shoreHeight * ctx.damping * MetresPerUnit);
 	}
 
-	// ------------------------------------------------------------------------
 	// The breaker's shape and its curl
 	//
-	// A wave is one hump through its life (ShoreShapeAt, ShoreHump; baked into the profile table by ShoreProfile.cpp):
-	// it peaks as it shoals, its crest runs ahead as it breaks, and it becomes a bore with a steep front and a long
-	// back.
+	// A wave is one hump through its life (ShoreShapeAt, ShoreHump; baked into the profile table by ShoreProfile.cpp): it
+	// peaks as it shoals, its crest runs ahead as it breaks, and it becomes a bore with a steep front and a long back.
 	//
 	// Where the mesh is fine enough the wave also curls over. The water above a pivot on the front face turns forward
 	// about it, most at the crest, which becomes the lip's tip, and is thrown ahead into the trough (the shape of
@@ -357,11 +352,10 @@ namespace PBRWater
 	static const float ShoreCurlAngle = 1.6;   // turn of the crest at full curl (rad): past vertical, so the lip hangs over the face
 	static const float ShoreCurlThrow = 0.45;  // how far the lip is thrown ahead of the face at full curl (wave heights)
 	static const float ShoreCurlPivot = 0.45;  // the pivot's height on the front face (share of the crest's)
-	/// How far behind the crest the turn runs out (wave heights): the top of the lip. Kept short so the back of the
-	/// wave is not swung up about the pivot.
+	/// How far behind the crest the turn runs out (wave heights): the top of the lip.
 	static const float ShoreCurlLipLength = 0.6;
-	/// Stages of the curl (ShoreBreakerStage): the lip turns over until it lands in the trough (Galvin's plunge distance),
-	/// the tube's roof falls onto the water under it, and that water settles into the bore as it forms.
+	/// Stages of the curl (ShoreBreakerStage): the lip turns over until it lands in the trough, the tube's roof falls onto
+	/// the water under it, and that water settles into the bore.
 	static const float2 ShoreCurlOverturn = float2(0.44, 0.64);
 	static const float2 ShoreCurlImpact = float2(0.60, 0.68);
 	static const float2 ShoreCurlSettle = float2(0.72, 0.90);
@@ -617,6 +611,12 @@ namespace PBRWater
 		return spacing;
 	}
 
+	/// Whether curls are on and `stage` lies in the stages the curl is drawn over.
+	bool ShoreCurlStages(float stage)
+	{
+		return Shore3.z > 0.0 && stage > ShoreCurlWindow.x && stage < ShoreCurlWindow.w;
+	}
+
 	/**
 	 * Where a wave of height `height` (units) at stage `stage` takes the curl's shape at camera-relative `positionWS` on a
 	 * beach of surf similarity `iribarren`. Returns the share of the curl (ShoreCurlLip) over the table's shape (0..1)
@@ -628,10 +628,9 @@ namespace PBRWater
 	{
 		float weight = 0.0;
 		amount = 0.0;
-		[branch] if (Shore3.z > 0.0 && stage > ShoreCurlWindow.x && stage < ShoreCurlWindow.w)
+		[branch] if (ShoreCurlStages(stage))
 		{
-			// Only plungers curl (Battjes 1974); spillers tumble down the face and the steepest beaches collapse or
-			// surge. A wave that plunges at all throws its lip all the way over.
+			// Only plungers curl (Battjes 1974); a wave that plunges at all throws its lip all the way over.
 			float plunging = ShoreBreakerPlunging(iribarren);
 			// The lip (ShoreCurlLip: its tip runs out over ShoreCurlLipLength of the wave's height) needs some eight vertices
 			// across it: coarser, the rows catch its tip at different phases from vertex to vertex and draw the crest as
@@ -694,9 +693,8 @@ namespace PBRWater
 	}
 
 	/**
-	 * The part of a wave about to plunge that is clear water, 0..1: its face from the trough up over the crest, the lip
-	 * and the tube, from when it steepens until the jet lands. The sea's foam is drawn off it (BreakerFoam keeps the
-	 * lip's crown).
+	 * The part of a wave about to plunge that is clear water, 0..1: its face, lip and tube from when it steepens until the
+	 * jet lands. The sea's foam is drawn off it (BreakerFoam keeps the lip's crown).
 	 */
 	float ShoreClearFace(float x, float v)
 	{
@@ -741,8 +739,8 @@ namespace PBRWater
 		float2 dir = ctx.shore.direction;
 		float omega = max(Shore4.x, 1e-3);
 
-		// The profile stands on its trough, so a wave of any height meets the next without a step. The mean level comes
-		// from the depth here, not the wave's: about half the height while the wave is a sinusoid, less as it narrows.
+		// The profile stands on its trough. The mean level comes from the depth here, not the wave's: about half the height
+		// for a sinusoid, less as it narrows.
 		float localDepth = max(ctx.depth * MetresPerUnit, 0.05);
 		float localShoaled = ShoreDeepHeight(ctx) * ShoalingCoefficient(omega, localDepth);
 		float localLimit = ShoreBreakerLimit * localDepth;
@@ -874,9 +872,9 @@ namespace PBRWater
 	}
 
 	/**
-	 * The shore wave train at undisplaced camera-relative `positionWS`, weighted by its share ctx.train (ComposeSurf
-	 * hands it to the surf simulation near the shore). Shared by the geometry, the compute passes and the shading;
-	 * mirrored on the CPU (WaveModel.cpp) for swimming, buoyancy and floating objects.
+	 * The shore wave train at undisplaced camera-relative `positionWS`, weighted by its share ctx.train (ComposeSurf hands
+	 * it to the surf simulation near the shore). Shared by geometry, compute passes and shading; mirrored on the CPU
+	 * (WaveModel.cpp).
 	 * @param scale vertex spacing or pixel footprint (units): waves shorter than it fade out into the slope variance;
 	 *   0: exact
 	 * @param previous also evaluate last frame's displacement (motion vectors)
@@ -889,14 +887,12 @@ namespace PBRWater
 		float gate = ctx.train * (1.0 - smoothstep(0.0, ShoreTrainLanding, ctx.elevation));
 		[branch] if (gate > 0.0)
 		{
-			// The wavelength as ShoreWaveAt finds it: from the ray alone.
 			float omega = max(Shore4.x, 1e-3);
 			float k = omega * max(ctx.shore.slowness, omega / GravityMetres * MetresPerUnit);
 			float fade = smoothstep(Math::PI, 0.5 * Math::PI, k * scale);
 			[branch] if (fade <= 0.0)
 			{
-				// Too short for the mesh or the pixel (distant water): only the slope variance, from the sea's height
-				// shoaled to the depth here (no ShoreWaveAt).
+				// Too short for the mesh or pixel: only the slope variance, from the sea's height shoaled to the depth here.
 				float localDepth = max(ctx.depth * MetresPerUnit, 0.05);
 				float approx = min(ShoreDeepHeight(ctx) * ShoalingCoefficient(omega, localDepth), ShoreBreakerLimit * localDepth) * UnitsPerMetre;
 				float a = 0.5 * approx;

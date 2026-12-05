@@ -1,12 +1,10 @@
-// ============================================================================ PBR Water - the low-frequency surface
-// noise around the camera, baked once per frame.
+// PBR Water - the low-frequency surface noise around the camera, baked once per frame.
 //
 // Drifting sediment patches are tens of metres across: each texel of a camera-centred grid evaluates their noise
 // (TurbidityPatches, some twenty value-noise evaluations) once, and the vertices and pixels read it back with one
 // bilinear lookup (PBRWater::SurfaceNoise).
 //
-// Output: Noise (x TurbidityPatches, y unused).
-// ============================================================================
+// Output: Noise (x TurbidityPatches, y 1).
 
 #include "PBRWater/PBRWater.hlsli"
 

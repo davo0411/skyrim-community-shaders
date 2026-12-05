@@ -102,7 +102,7 @@ void PBRWater::DrawWaveGrid(ID3D11DepthStencilView* dsv, UINT width, UINT height
 
 	auto context = globals::d3d::context;
 
-	// Save what this draw changes.
+	BoundTargets bound(context);
 	winrt::com_ptr<ID3D11InputLayout> savedLayout;
 	D3D11_PRIMITIVE_TOPOLOGY savedTopology{};
 	winrt::com_ptr<ID3D11Buffer> savedIndices;
@@ -136,9 +136,6 @@ void PBRWater::DrawWaveGrid(ID3D11DepthStencilView* dsv, UINT width, UINT height
 	UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 	D3D11_VIEWPORT savedViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
 	context->RSGetViewports(&viewportCount, savedViewports);
-	ID3D11RenderTargetView* savedRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
-	ID3D11DepthStencilView* savedDSV = nullptr;
-	context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, &savedDSV);
 	winrt::com_ptr<ID3D11DepthStencilState> savedDepthState;
 	UINT savedStencilRef = 0;
 	context->OMGetDepthStencilState(savedDepthState.put(), &savedStencilRef);
@@ -172,8 +169,7 @@ void PBRWater::DrawWaveGrid(ID3D11DepthStencilView* dsv, UINT width, UINT height
 	context->DrawIndexed(indexCount, 0, 0);
 	drawResourcesFrame = UINT32_MAX;
 
-	// Restore.
-	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
+	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, bound.rtv, bound.dsv);
 	context->OMSetDepthStencilState(savedDepthState.get(), savedStencilRef);
 	context->RSSetViewports(viewportCount, savedViewports);
 	context->RSSetState(savedRasterizer.get());
@@ -190,21 +186,11 @@ void PBRWater::DrawWaveGrid(ID3D11DepthStencilView* dsv, UINT width, UINT height
 	context->VSSetConstantBuffers(12, 1, &savedCB12);
 	context->VSSetShaderResources(WaterSRVBase, WaterSRVCount, savedSRVs);
 	context->VSSetSamplers(WaterSamplerBase, 2, savedSamplers);
-	auto release = [](auto*& p) {
-		if (p)
-			p->Release();
-		p = nullptr;
-	};
-	release(savedCB0);
-	release(savedCB7);
-	release(savedCB12);
-	for (auto*& srv : savedSRVs)
-		release(srv);
-	for (auto*& sampler : savedSamplers)
-		release(sampler);
-	for (auto*& rtv : savedRTVs)
-		release(rtv);
-	release(savedDSV);
+	ReleaseRef(savedCB0);
+	ReleaseRef(savedCB7);
+	ReleaseRef(savedCB12);
+	ReleaseRefs(savedSRVs);
+	ReleaseRefs(savedSamplers);
 }
 
 void PBRWater::UpdateSunMap(bool waves)

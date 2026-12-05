@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - sea spray, pass 2: the particles' flight, and the list of the living for the draw.
 //
 // Gravity and quadratic air drag towards the wind: dv/dt = g - k |v - w| (v - w). k is the emitter's drag, 3 rho_air
@@ -8,7 +7,6 @@
 // water it was thrown from.
 //
 // Thread 0 also advances the pool's ring past the particles the emit pass made.
-// ============================================================================
 
 #include "PBRWater/Spray.hlsli"
 

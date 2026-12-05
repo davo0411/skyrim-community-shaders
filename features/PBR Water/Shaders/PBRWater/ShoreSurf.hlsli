@@ -6,12 +6,8 @@
 
 namespace PBRWater
 {
-	// ------------------------------------------------------------------------
-	// The surf simulation: the broken wave's own water through the inner surf and up the beach
-	//
-	// A broken wave's bore runs into the previous backwash, collapses at the waterline and runs up the beach as a thin
-	// sheet that slows and drains back (Hibberd and Peregrine 1979; Shen and Meyer 1963). The inner surf and the swash
-	// are therefore simulated: the shallow water equations with wetting and drying on a camera-centred grid
+	// The surf simulation: the broken wave's own water through the inner surf and up the beach (Hibberd and Peregrine
+	// 1979; Shen and Meyer 1963): the shallow water equations with wetting and drying on a camera-centred grid
 	// (ShoreFoamCS lays out what the waves bring, SwashStepCS steps it, SwashOutCS packs it for the draws).
 	//
 	// The hand-over is one band fixed in space by the depth against the waves' height and the slope the rays run up
@@ -19,10 +15,8 @@ namespace PBRWater
 	// is let go of the train's waves and the drawn surface passes from the train to it (ComposeSurf). Past the grid
 	// the train runs to the waterline and ends there.
 	//
-	// The sheet's edge is found per pixel: the mesh lies on the sand wherever the water can reach (DisplaceSurface),
-	// the stencil pass keeps what the water covers (AboveWaterline), and the colour pass finds the exact edge
-	// (Water.hlsl).
-	// ------------------------------------------------------------------------
+	// The sheet's edge is found per pixel: the mesh lies on the sand wherever the water can reach (DisplaceSurface), the
+	// stencil pass keeps what the water covers (AboveWaterline), and the colour pass finds the exact edge (Water.hlsl).
 
 	/// Water shallower than this (units, 3 mm) is the sand's wet sheen, not water.
 	static const float SwashMinDepth = 0.003 * UnitsPerMetre;
@@ -54,7 +48,7 @@ namespace PBRWater
 	SurfShares SurfSharesAt(WaveContext ctx, float2 absXY)
 	{
 		SurfShares o;
-		// Up the beach the simulation is all the water there is.
+		// Up the beach the simulation is all the water.
 		o.incoming = 0.0;
 		o.outgoing = 0.0;
 		o.drawn = 1.0;
@@ -188,8 +182,7 @@ namespace PBRWater
 			float2 reach = 0.35 * spacing * Foam2.z;
 			[branch] if (reach.x <= 0.5 * texel.x)
 			{
-				// A cubic B-spline (four bilinear taps, as SampleShoreField0): bilinear reads draw a bore's two-cell front as
-				// a staircase along the grid's rows and columns.
+				// A cubic B-spline (four bilinear taps, as SampleShoreField0): bilinear reads stair-step a bore's front.
 				float2 t = uv / texel - 0.5;
 				float2 i = floor(t);
 				float2 f = t - i;
@@ -229,10 +222,9 @@ namespace PBRWater
 	}
 
 	/**
-	 * How far inshore of the hand-over a point is, 0..1, from the simulation's share of the drawn surface there (its
-	 * grid's border fade included): from halfway through the hand-over band the simulation alone says where the water
-	 * is, and a cell it has drained is bare sand even below the still water; further out the sea holds (ComposeSurf,
-	 * SeaFloorHold, AboveWaterline).
+	 * How far inshore of the hand-over a point is, 0..1, from the simulation's share of the drawn surface (grid border
+	 * fade included): from halfway through the band the simulation alone says where the water is, and a drained cell is
+	 * bare sand even below the still water; further out the sea holds (ComposeSurf, SeaFloorHold, AboveWaterline).
 	 */
 	float SurfInner(float drawnShare)
 	{
@@ -243,9 +235,8 @@ namespace PBRWater
 	 * Hands the train's surface to the surf simulation where the simulation is the water (SurfSharesAt): the heights
 	 * pass to its surface and the train's forward lean fades out (the simulation is a height field), over the hand-over
 	 * band. A breaker's lip stays (ShoreTrain::lip), drawn over whichever water is under it.
-	 * @param pixel shading: the surface's gradient is read too, and where the simulation is dry the surface is far
-	 *   below
-	 *                the ground (the pixel is not water). For geometry the dry surface is the bed, so the mesh lies on it.
+	 * @param pixel shading: the surface's gradient is read too, and where the simulation is dry the surface is far below
+	 *              the ground (not water). For geometry the dry surface is the bed, so the mesh lies on it.
 	 * @param spacing vertex spacing of the geometry (units; 0 for shading): SampleSurf
 	 */
 	void ComposeSurf(inout ShoreTrain train, float3 positionWS, WaveContext ctx, bool pixel, float spacing)
@@ -264,9 +255,8 @@ namespace PBRWater
 			{
 				SurfSheet sheet = SampleSurf(absXY + (1.0 - drawn) * train.displacement.xy, pixel, spacing);
 				drawn *= sheet.share;
-				// Where the simulation has drained a cell whose bed lies below the still water in the hand-over band,
-				// the sea is still there: the train's surface is drawn instead. Inshore of it the simulation is the
-				// water and what it drains is bare sand.
+				// A cell the simulation drained below the still water in the hand-over band is still sea: the train's
+				// surface is drawn. Inshore of it a drained cell is bare sand.
 				float inner = SurfInner(drawn);
 				train.seaHold = 1.0 - inner;
 				// The sea holds only below a draw-down that follows the train's troughs, so between swashes the backwash
@@ -275,8 +265,7 @@ namespace PBRWater
 				float belowSea = (1.0 - smoothstep(-0.05 * UnitsPerMetre - drawDown, -drawDown, ctx.elevation)) * (inner < 0.5 ? 1.0 : 0.0);
 				drawn *= lerp(1.0, smoothstep(0.0, 2.0 * SwashMinDepth, sheet.depth), belowSea);
 				float keep = 1.0 - drawn;
-				// Dry: no water for the pixels; the geometry keeps the train's height and DisplaceSurface lays it on
-				// the bed up to where water can reach.
+				// Dry: no water for pixels; the geometry keeps the train's height and DisplaceSurface lays it on the bed.
 				float surface = pixel ? (sheet.depth > SwashMinDepth ? sheet.surface : (belowSea > 0.0 ? train.displacement.z : -1e6)) :
 				                        lerp(train.displacement.z, sheet.surface, smoothstep(0.0, 2.0 * SwashMinDepth, sheet.depth));
 				train.displacement = float3(train.displacement.xy * keep, lerp(train.displacement.z, surface, drawn));

@@ -64,9 +64,6 @@ namespace PBRWaterProfiling
 			untimedFrom = 0;
 	}
 
-	/** @brief True while a pass of ours is open. */
-	inline bool IsOpen() { return Detail::depth > 0; }
-
 	/** @brief Records a pass that did not run this frame on purpose, so its row reads 0 instead of its last cost. */
 	inline void Skipped(const char* name) { globals::profiler->MarkPassSkipped(name); }
 

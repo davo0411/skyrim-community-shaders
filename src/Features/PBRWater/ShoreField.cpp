@@ -6,22 +6,11 @@
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <condition_variable>
-#include <deque>
-#include <map>
-#include <mutex>
-#include <set>
-#include <thread>
 
 namespace PBRWaterModel
 {
 	using namespace Math;
-
-	// ========================================================================
-	// Shore field
-	// ========================================================================
 
 	float Wavenumber(float omega, float depth)
 	{
@@ -212,6 +201,14 @@ namespace PBRWaterModel
 			return true;
 		}
 
+		/// Bilinear blend of the 2 x 2 texels of `v` whose first is `i`, a row `stride` apart, at (tx, ty) within them.
+		float Bilinear(const std::vector<float>& v, size_t i, size_t stride, float tx, float ty)
+		{
+			const float a = v[i] + (v[i + 1] - v[i]) * tx;
+			const float b = v[i + stride] + (v[i + stride + 1] - v[i + stride]) * tx;
+			return a + (b - a) * ty;
+		}
+
 		/// Gradient of `v` at (x, y) per texel from the neighbours that are `active` and finite.
 		bool Gradient(const std::vector<float>& v, const std::vector<uint8_t>& active, uint32_t w, uint32_t h, int x, int y, float& gx, float& gy)
 		{
@@ -249,12 +246,8 @@ namespace PBRWaterModel
 		const uint32_t y0 = std::min(static_cast<uint32_t>(fy), height - 2);
 		const float tx = fx - static_cast<float>(x0);
 		const float ty = fy - static_cast<float>(y0);
-		auto lerp2 = [&](const std::vector<float>& v) {
-			const size_t i = static_cast<size_t>(y0) * width + x0;
-			const float a = v[i] + (v[i + 1] - v[i]) * tx;
-			const float b = v[i + width] + (v[i + width + 1] - v[i + width]) * tx;
-			return a + (b - a) * ty;
-		};
+		const size_t texel = static_cast<size_t>(y0) * width + x0;
+		auto lerp2 = [&](const std::vector<float>& v) { return Bilinear(v, texel, width, tx, ty); };
 		out.travelTime = lerp2(travelTime);
 		out.phaseLag = omega * out.travelTime;
 		out.distance = lerp2(distance);
@@ -282,10 +275,7 @@ namespace PBRWaterModel
 		const uint32_t y0 = std::min(static_cast<uint32_t>(fy), height - 2);
 		const float tx = fx - static_cast<float>(x0);
 		const float ty = fy - static_cast<float>(y0);
-		const size_t i = static_cast<size_t>(y0) * width + x0;
-		const float a = crestDepth[i] + (crestDepth[i + 1] - crestDepth[i]) * tx;
-		const float b = crestDepth[i + width] + (crestDepth[i + width + 1] - crestDepth[i + width]) * tx;
-		return a + (b - a) * ty;
+		return Bilinear(crestDepth, static_cast<size_t>(y0) * width + x0, width, tx, ty);
 	}
 
 	namespace
@@ -683,10 +673,7 @@ namespace PBRWaterModel
 				const uint32_t y0 = std::min(static_cast<uint32_t>(fy), h - 2);
 				const float tx = fx - static_cast<float>(x0);
 				const float ty = fy - static_cast<float>(y0);
-				const size_t i = static_cast<size_t>(y0) * w + x0;
-				const float a = v[i] + (v[i + 1] - v[i]) * tx;
-				const float b = v[i + w] + (v[i + w + 1] - v[i + w]) * tx;
-				return a + (b - a) * ty;
+				return Bilinear(v, static_cast<size_t>(y0) * w + x0, w, tx, ty);
 			};
 			// Over the water only: an islet or a headland within the reach is no depth a crest feels, and its negative
 			// depth (down to -1e4 where the land has no water level) drew the average to nothing beside every rock, which
@@ -782,10 +769,9 @@ namespace PBRWaterModel
 		if (cancelled())
 			return nullptr;
 
-		// Exposure to the swell: open water upwind along its direction. Shores facing away from it, and water behind
-		// islands, reefs and headlands, see little of it (diffraction fills in over a few wavelengths, hence the soft ramp
-		// from 300 m to 3 km of open water). Measured on the map's own distances, not the fetch's compressed ones (Fetch
-		// Scale): counted 15 times over, a 100 m gap between two islands let 70 % of the swell into the cove behind them.
+		// Exposure to the swell: open water upwind along its direction, with a soft ramp from 300 m to 3 km of open water
+		// (diffraction fills in over a few wavelengths). Measured on the map's own distances, not the fetch's compressed
+		// ones (Fetch Scale), which would let a narrow gap between islands pass most of the swell.
 		field->exposure.assign(n, 0.0f);
 		for (uint32_t y = 0; y < h; ++y) {
 			for (uint32_t x = 0; x < w; ++x) {
@@ -851,11 +837,10 @@ namespace PBRWaterModel
 			AverageWide(field->shelter, reached, w, h, 6);
 		}
 
-		// Room for the wave train: the fronts run from mid-water to each shore, so the water must be a fair part of a
-		// wavelength across for them to look like waves at all. Only a ditch narrower than that has none (the FFT sea
-		// carries what waves it has); a stream keeps a train, as small as its fetch-limited sea (no swell reaches it). The width is that of the largest
-		// disc of water around each point (twice the distance to the waterline at its centre: the width of a channel, the
-		// size of a pond), propagated by raster sweeps; the wavelength that of the shore waves in the local depth.
+		// Room for the wave train: the water must be a fair part of a wavelength across for the fronts to read as waves, so
+		// only a ditch narrower than that has none (the FFT sea carries what waves it has). The width is that of the largest
+		// disc of water around each point (twice the distance to the waterline at its centre), propagated by raster
+		// sweeps; the wavelength is that of the shore waves in the local depth.
 		field->room.assign(n, 0.0f);
 		{
 			std::vector<float> radius(n, 0.0f), reach(n, -1.0f);

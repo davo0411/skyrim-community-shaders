@@ -66,10 +66,9 @@ void PBRWater::DrawUnderwaterVolume()
 		return;
 	const uint32_t frame = globals::state->frameCount;
 
-	// The water form's optics as the surface works them out (Optics.hlsli Extinction, GetWaterOptics): its shallow colour
-	// is the tint the light takes over its visibility, pure water's absorption the floor; the scattering is pure water's
-	// own (Morel 1974) and the particles' share of what the form adds, spectrally flat. The volume scatters the albedo
-	// sigma_s / sigma_t of what it takes.
+	// The form's optics as the surface works them out (Optics.hlsli Extinction, GetWaterOptics): the shallow colour is the
+	// tint over the visibility with pure water's absorption as the floor; scattering is pure water's (Morel 1974) plus a
+	// spectrally flat particle share. The volume scatters the albedo sigma_s / sigma_t.
 	auto linear = [](uint8_t c) { return std::pow(c / 255.0f, 2.2f); };
 	const auto& shallow = form->data.shallowWaterColor;
 	float tint[3] = { linear(shallow.red), linear(shallow.green), linear(shallow.blue) };
@@ -106,21 +105,21 @@ void PBRWater::DrawUnderwaterVolume()
 		desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		desc.SampleDesc.Count = 1;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = desc.Format;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srv.Texture2D.MipLevels = 1;
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+		uav.Format = desc.Format;
+		uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+		D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+		rtv.Format = desc.Format;
+		rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 		const char* names[4] = { "PBRWater::UnderwaterShaftMarch", "PBRWater::UnderwaterShaftHistory0", "PBRWater::UnderwaterShaftHistory1", "PBRWater::UnderwaterShaftBlur" };
 		for (uint32_t i = 0; i < 4; ++i) {
 			underwaterShaftTargets[i] = std::make_unique<Texture2D>(desc, names[i]);
-			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-			srv.Format = desc.Format;
-			srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-			srv.Texture2D.MipLevels = 1;
 			underwaterShaftTargets[i]->CreateSRV(srv);
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-			uav.Format = desc.Format;
-			uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 			underwaterShaftTargets[i]->CreateUAV(uav);
-			D3D11_RENDER_TARGET_VIEW_DESC rtv{};
-			rtv.Format = desc.Format;
-			rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 			underwaterShaftTargets[i]->CreateRTV(rtv);
 		}
 		underwaterHistoryFrame = UINT32_MAX;

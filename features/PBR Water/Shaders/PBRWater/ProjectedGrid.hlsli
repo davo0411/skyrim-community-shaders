@@ -1,7 +1,6 @@
 #ifndef __PBR_WATER_PROJECTED_GRID_HLSLI__
 #define __PBR_WATER_PROJECTED_GRID_HLSLI__
 
-// ============================================================================
 // PBR Water - the projected grids (PBRWater/ProjectedGrid.cpp, ProjectedGridCS.hlsl, Water.hlsl GridWaterVertex).
 // One mesh per water level on screen, (columns + 1) x (rows + 1) vertices over the part of the screen the level's water
 // can cover, spread by where the waves move (ProjectedGridCS WarpCS) and cast onto the level's plane. Drawn indexed, two

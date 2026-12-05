@@ -81,10 +81,6 @@ void from_json(const nlohmann::json& j, PBRWater::Settings& s)
 	}
 }
 
-// ============================================================================
-// Settings
-// ============================================================================
-
 void PBRWater::LoadSettings(json& o_json)
 {
 	settings = o_json;
@@ -93,79 +89,79 @@ void PBRWater::LoadSettings(json& o_json)
 
 void PBRWater::SanitizeSettings()
 {
-	// Safety bounds only, not the sliders' ranges: Ctrl+click may type any value past a slider's end and it must stick
-	// (this runs every frame). Only what would break the maths is held back: non-finite values, divisors and sizes that
-	// must stay positive, factors that only mean something in 0..1, and the grid's limits.
+	// Safety bounds only (Ctrl+click may type past a slider's end and must stick; this runs every frame): non-finite values,
+	// divisors and sizes that must stay positive, 0..1 factors and the grid's limits.
 	auto& s = settings;
 	constexpr float Huge = 1.0e6f;
-	auto clamp = [](float& value, float lo, float hi, float fallback) {
+	static const Settings d{};  // the defaults, built once (this runs every frame)
+	auto clampValue = [](float& value, float lo, float hi, float fallback) {
 		value = std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
 	};
-	static const Settings d{};  // the defaults, built once (this runs every frame)
-	clamp(s.GridCellSize, 2.0f, 64.0f, d.GridCellSize);
-	clamp(s.WakeStrength, 0.0f, 10.0f, d.WakeStrength);
+	auto clamp = [&](float Settings::*field, float lo, float hi) { clampValue(s.*field, lo, hi, d.*field); };
+	clamp(&Settings::GridCellSize, 2.0f, 64.0f);
+	clamp(&Settings::WakeStrength, 0.0f, 10.0f);
 	s.LightShaftSamples = std::clamp(s.LightShaftSamples, 0, 64);
-	clamp(s.LightShaftFocus, 0.0f, 4.0f, d.LightShaftFocus);
-	clamp(s.DistantHalfRateDistance, 1.0f, Huge, d.DistantHalfRateDistance);
-	clamp(s.WindSpeedCalm, 0.0f, Huge, d.WindSpeedCalm);
-	clamp(s.WindSpeedStorm, 0.1f, Huge, d.WindSpeedStorm);
-	clamp(s.WaveHeight, 0.0f, Huge, d.WaveHeight);
-	clamp(s.SwellHeight, 0.0f, Huge, d.SwellHeight);
-	clamp(s.SwellPeriod, 0.5f, Huge, d.SwellPeriod);
-	clamp(s.SwellDirection, -Huge, Huge, d.SwellDirection);
-	clamp(s.SwellPeakedness, 1.0f, 100.0f, d.SwellPeakedness);
-	clamp(s.SwellSpread, 1.0f, 120.0f, d.SwellSpread);
-	clamp(s.Choppiness, 0.0f, 10.0f, d.Choppiness);
-	clamp(s.DirectionalSpread, 0.0f, 1.0f, d.DirectionalSpread);
-	clamp(s.FetchScale, 1.0f, 1000.0f, d.FetchScale);
-	clamp(s.ShoreTrainCycles, 1.0f, 64.0f, d.ShoreTrainCycles);
-	clamp(s.ShoreWaveVariation, 0.0f, 1.5f, d.ShoreWaveVariation);
-	clamp(s.ShoreCrestWobble, 0.0f, 2.0f, d.ShoreCrestWobble);
-	clamp(s.ShoreCurl, 0.0f, 2.0f, d.ShoreCurl);
-	clamp(s.SwashLinger, 1.0f, 8.0f, d.SwashLinger);
-	clamp(s.Roughness, 0.001f, 1.0f, d.Roughness);
-	clamp(s.SunSpecular, 0.0f, Huge, d.SunSpecular);
-	clamp(s.PointLightSpecular, 0.0f, Huge, d.PointLightSpecular);
-	clamp(s.PointLightEmitterRadius, 0.1f, 1000.0f, d.PointLightEmitterRadius);
-	clamp(s.Subsurface, 0.0f, Huge, d.Subsurface);
-	clamp(s.RefractionDistortion, 0.0f, Huge, d.RefractionDistortion);
-	clamp(s.WindRoughness, 0.0f, Huge, d.WindRoughness);
-	clamp(s.DetailNormalCalm, 0.0f, 10.0f, d.DetailNormalCalm);
-	clamp(s.DetailNormalGale, 0.0f, 10.0f, d.DetailNormalGale);
-	clamp(s.Visibility, 0.001f, Huge, d.Visibility);
-	clamp(s.Turbidity, 0.0f, Huge, d.Turbidity);
-	clamp(s.SedimentDensity, 0.0f, Huge, d.SedimentDensity);
-	clamp(s.TurbidityPatchiness, 0.0f, 1.0f, d.TurbidityPatchiness);
-	clamp(s.TurbidityPatchSize, 1.0f, 100000.0f, d.TurbidityPatchSize);
-	clamp(s.ShoreResuspension, 0.0f, Huge, d.ShoreResuspension);
-	clamp(s.StormTurbidity, 0.0f, Huge, d.StormTurbidity);
-	clamp(s.WadingSilt, 0.0f, Huge, d.WadingSilt);
-	clamp(s.SedimentLayerHeight, 0.01f, 1000.0f, d.SedimentLayerHeight);
-	clamp(s.SiltHalfLife, 0.5f, Huge, d.SiltHalfLife);
-	clamp(s.ScatteringAnisotropy, -0.99f, 0.99f, d.ScatteringAnisotropy);
-	clamp(s.DownwellingAttenuation, 0.0f, Huge, d.DownwellingAttenuation);
-	clamp(s.FoamAmount, 0.0f, Huge, d.FoamAmount);
-	clamp(s.FoamBias, -100.0f, 100.0f, d.FoamBias);
-	clamp(s.FoamDecayRate, 0.0f, Huge, d.FoamDecayRate);
-	clamp(s.SprayAmount, 0.0f, 100.0f, d.SprayAmount);
-	clamp(s.SprayRange, 16.0f, 2000.0f, d.SprayRange);
+	clamp(&Settings::LightShaftFocus, 0.0f, 4.0f);
+	clamp(&Settings::DistantHalfRateDistance, 1.0f, Huge);
+	clamp(&Settings::WindSpeedCalm, 0.0f, Huge);
+	clamp(&Settings::WindSpeedStorm, 0.1f, Huge);
+	clamp(&Settings::WaveHeight, 0.0f, Huge);
+	clamp(&Settings::SwellHeight, 0.0f, Huge);
+	clamp(&Settings::SwellPeriod, 0.5f, Huge);
+	clamp(&Settings::SwellDirection, -Huge, Huge);
+	clamp(&Settings::SwellPeakedness, 1.0f, 100.0f);
+	clamp(&Settings::SwellSpread, 1.0f, 120.0f);
+	clamp(&Settings::Choppiness, 0.0f, 10.0f);
+	clamp(&Settings::DirectionalSpread, 0.0f, 1.0f);
+	clamp(&Settings::FetchScale, 1.0f, 1000.0f);
+	clamp(&Settings::ShoreTrainCycles, 1.0f, 64.0f);
+	clamp(&Settings::ShoreWaveVariation, 0.0f, 1.5f);
+	clamp(&Settings::ShoreCrestWobble, 0.0f, 2.0f);
+	clamp(&Settings::ShoreCurl, 0.0f, 2.0f);
+	clamp(&Settings::SwashLinger, 1.0f, 8.0f);
+	clamp(&Settings::Roughness, 0.001f, 1.0f);
+	clamp(&Settings::SunSpecular, 0.0f, Huge);
+	clamp(&Settings::PointLightSpecular, 0.0f, Huge);
+	clamp(&Settings::PointLightEmitterRadius, 0.1f, 1000.0f);
+	clamp(&Settings::Subsurface, 0.0f, Huge);
+	clamp(&Settings::RefractionDistortion, 0.0f, Huge);
+	clamp(&Settings::WindRoughness, 0.0f, Huge);
+	clamp(&Settings::DetailNormalCalm, 0.0f, 10.0f);
+	clamp(&Settings::DetailNormalGale, 0.0f, 10.0f);
+	clamp(&Settings::Visibility, 0.001f, Huge);
+	clamp(&Settings::Turbidity, 0.0f, Huge);
+	clamp(&Settings::SedimentDensity, 0.0f, Huge);
+	clamp(&Settings::TurbidityPatchiness, 0.0f, 1.0f);
+	clamp(&Settings::TurbidityPatchSize, 1.0f, 100000.0f);
+	clamp(&Settings::ShoreResuspension, 0.0f, Huge);
+	clamp(&Settings::StormTurbidity, 0.0f, Huge);
+	clamp(&Settings::WadingSilt, 0.0f, Huge);
+	clamp(&Settings::SedimentLayerHeight, 0.01f, 1000.0f);
+	clamp(&Settings::SiltHalfLife, 0.5f, Huge);
+	clamp(&Settings::ScatteringAnisotropy, -0.99f, 0.99f);
+	clamp(&Settings::DownwellingAttenuation, 0.0f, Huge);
+	clamp(&Settings::FoamAmount, 0.0f, Huge);
+	clamp(&Settings::FoamBias, -100.0f, 100.0f);
+	clamp(&Settings::FoamDecayRate, 0.0f, Huge);
+	clamp(&Settings::SprayAmount, 0.0f, 100.0f);
+	clamp(&Settings::SprayRange, 16.0f, 2000.0f);
 	for (auto& emitter : s.SprayEmitters)
 		SprayParticles::Sanitize(emitter);
-	clamp(s.RippleExtent, 4.0f, 2000.0f, d.RippleExtent);
-	clamp(s.RippleHeight, 0.0f, 5.0f, d.RippleHeight);
-	clamp(s.RippleNormalStrength, 0.0f, 100.0f, d.RippleNormalStrength);
-	clamp(s.RippleHalfLife, 0.05f, Huge, d.RippleHalfLife);
-	clamp(s.RippleHorizDisplace, 0.0f, 100.0f, d.RippleHorizDisplace);
-	clamp(s.RippleDisplaceClamp, 0.0f, 1.0f, d.RippleDisplaceClamp);
-	clamp(s.BuoyancyStrength, 0.0f, Huge, d.BuoyancyStrength);
-	clamp(s.FloatingRange, 1.0f, 10000.0f, d.FloatingRange);
-	clamp(s.MaxFloatingSize, 1.0f, 10000.0f, d.MaxFloatingSize);
-	clamp(s.FloatingResponse, 0.0f, 100.0f, d.FloatingResponse);
-	clamp(s.DisplacementFadeStart, 0.0f, 10000000.0f, d.DisplacementFadeStart);
-	clamp(s.DisplacementFadeEnd, 1.0f, 10000000.0f, d.DisplacementFadeEnd);
-	clamp(s.SedimentColor.x, 0.0f, Huge, d.SedimentColor.x);
-	clamp(s.SedimentColor.y, 0.0f, Huge, d.SedimentColor.y);
-	clamp(s.SedimentColor.z, 0.0f, Huge, d.SedimentColor.z);
+	clamp(&Settings::RippleExtent, 4.0f, 2000.0f);
+	clamp(&Settings::RippleHeight, 0.0f, 5.0f);
+	clamp(&Settings::RippleNormalStrength, 0.0f, 100.0f);
+	clamp(&Settings::RippleHalfLife, 0.05f, Huge);
+	clamp(&Settings::RippleHorizDisplace, 0.0f, 100.0f);
+	clamp(&Settings::RippleDisplaceClamp, 0.0f, 1.0f);
+	clamp(&Settings::BuoyancyStrength, 0.0f, Huge);
+	clamp(&Settings::FloatingRange, 1.0f, 10000.0f);
+	clamp(&Settings::MaxFloatingSize, 1.0f, 10000.0f);
+	clamp(&Settings::FloatingResponse, 0.0f, 100.0f);
+	clamp(&Settings::DisplacementFadeStart, 0.0f, 10000000.0f);
+	clamp(&Settings::DisplacementFadeEnd, 1.0f, 10000000.0f);
+	clampValue(s.SedimentColor.x, 0.0f, Huge, d.SedimentColor.x);
+	clampValue(s.SedimentColor.y, 0.0f, Huge, d.SedimentColor.y);
+	clampValue(s.SedimentColor.z, 0.0f, Huge, d.SedimentColor.z);
 	// Ranges whose ends depend on each other.
 	s.DisplacementFadeEnd = std::max(s.DisplacementFadeEnd, s.DisplacementFadeStart + 1.0f);
 	s.WaveResolution = std::clamp(s.WaveResolution, 0, 2);
@@ -690,9 +686,56 @@ void PBRWater::DrawDebugSection()
 	ImGui::TextUnformatted(floating.GetSelectionReport().c_str());  // i18n-ignore: diagnostic report built from form names
 }
 
-// ============================================================================
-// Resources
-// ============================================================================
+namespace
+{
+	/// Immutable texture from `init` with a full-range SRV (an array view when desc.ArraySize > 1); null on failure.
+	std::unique_ptr<Texture2D> CreateImmutableTexture(const D3D11_TEXTURE2D_DESC& desc, const D3D11_SUBRESOURCE_DATA* init, const char* name)
+	{
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		if (FAILED(globals::d3d::device->CreateTexture2D(&desc, init, texture.put())))
+			return nullptr;
+		auto result = std::make_unique<Texture2D>(texture.detach(), name);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = desc.Format;
+		if (desc.ArraySize > 1) {
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			srvDesc.Texture2DArray.MipLevels = desc.MipLevels;
+			srvDesc.Texture2DArray.ArraySize = desc.ArraySize;
+		} else {
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Texture2D.MipLevels = desc.MipLevels;
+		}
+		result->CreateSRV(srvDesc);
+		return result;
+	}
+
+	/// Immutable index buffer of a (quads + 1)^2 vertex grid, two triangles a quad.
+	template <typename Index>
+	winrt::com_ptr<ID3D11Buffer> CreateGridIndexBuffer(uint32_t quads, const char* name)
+	{
+		const uint32_t verts = quads + 1;
+		std::vector<Index> indices;
+		indices.reserve(static_cast<size_t>(quads) * quads * 6);
+		for (uint32_t y = 0; y < quads; ++y) {
+			for (uint32_t x = 0; x < quads; ++x) {
+				const auto a = static_cast<Index>(y * verts + x);
+				const auto b = static_cast<Index>(y * verts + x + 1);
+				const auto c = static_cast<Index>((y + 1) * verts + x);
+				const auto e = static_cast<Index>((y + 1) * verts + x + 1);
+				indices.insert(indices.end(), { a, c, b, b, c, e });
+			}
+		}
+		D3D11_BUFFER_DESC indexDesc{};
+		indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(Index));
+		indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
+		indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+		const D3D11_SUBRESOURCE_DATA indexData{ indices.data(), 0, 0 };
+		winrt::com_ptr<ID3D11Buffer> buffer;
+		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&indexDesc, &indexData, buffer.put()));
+		Util::SetResourceName(buffer.get(), name);
+		return buffer;
+	}
+}
 
 void PBRWater::SetupResources()
 {
@@ -717,16 +760,7 @@ void PBRWater::SetupResources()
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		const UINT pitch = Table::Phases * 4 * sizeof(uint16_t);
 		D3D11_SUBRESOURCE_DATA init[2] = { { texels.data(), pitch, 0 }, { texels.data() + profile.slice0.size(), pitch, 0 } };
-		winrt::com_ptr<ID3D11Texture2D> texture;
-		if (SUCCEEDED(globals::d3d::device->CreateTexture2D(&desc, init, texture.put()))) {
-			shoreProfileTexture = std::make_unique<Texture2D>(texture.detach(), "PBRWater::ShoreProfile");
-			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-			srvDesc.Format = desc.Format;
-			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-			srvDesc.Texture2DArray.MipLevels = 1;
-			srvDesc.Texture2DArray.ArraySize = 2;
-			shoreProfileTexture->CreateSRV(srvDesc);
-		}
+		shoreProfileTexture = CreateImmutableTexture(desc, init, "PBRWater::ShoreProfile");
 	}
 	flatDrawBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::FlatDrawConstants");
 	riverLattice.Setup();
@@ -790,26 +824,8 @@ void PBRWater::SetupResources()
 
 	// The Skylighting occluder: a camera-centred grid of (OccluderQuads + 1)^2 vertices made by the vertex shader.
 	{
-		constexpr uint32_t verts = OccluderQuads + 1;
-		static_assert(verts * verts <= 65536, "16-bit indices");
-		std::vector<uint16_t> indices;
-		indices.reserve(static_cast<size_t>(OccluderQuads) * OccluderQuads * 6);
-		for (uint32_t y = 0; y < OccluderQuads; ++y) {
-			for (uint32_t x = 0; x < OccluderQuads; ++x) {
-				const auto a = static_cast<uint16_t>(y * verts + x);
-				const auto b = static_cast<uint16_t>(a + 1);
-				const auto c = static_cast<uint16_t>(a + verts);
-				const auto e = static_cast<uint16_t>(c + 1);
-				indices.insert(indices.end(), { a, c, b, b, c, e });
-			}
-		}
-		D3D11_BUFFER_DESC indexDesc{};
-		indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint16_t));
-		indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
-		indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-		const D3D11_SUBRESOURCE_DATA indexData{ indices.data(), 0, 0 };
-		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&indexDesc, &indexData, occluderIndices.put()));
-		Util::SetResourceName(occluderIndices.get(), "PBRWater::SkylightingOccluderIndices");
+		static_assert((OccluderQuads + 1) * (OccluderQuads + 1) <= 65536, "16-bit indices");
+		occluderIndices = CreateGridIndexBuffer<uint16_t>(OccluderQuads, "PBRWater::SkylightingOccluderIndices");
 
 		D3D11_DEPTH_STENCIL_DESC depthDesc{};
 		depthDesc.DepthEnable = TRUE;
@@ -831,25 +847,7 @@ void PBRWater::SetupResources()
 
 	// The waves' heightfield for their sun shadows: the same grid, finer, drawn from above.
 	{
-		constexpr uint32_t verts = SunMapQuads + 1;
-		std::vector<uint32_t> indices;
-		indices.reserve(static_cast<size_t>(SunMapQuads) * SunMapQuads * 6);
-		for (uint32_t y = 0; y < SunMapQuads; ++y) {
-			for (uint32_t x = 0; x < SunMapQuads; ++x) {
-				const uint32_t a = y * verts + x;
-				const uint32_t b = a + 1;
-				const uint32_t c = a + verts;
-				const uint32_t e = c + 1;
-				indices.insert(indices.end(), { a, c, b, b, c, e });
-			}
-		}
-		D3D11_BUFFER_DESC indexDesc{};
-		indexDesc.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint32_t));
-		indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
-		indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-		const D3D11_SUBRESOURCE_DATA indexData{ indices.data(), 0, 0 };
-		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&indexDesc, &indexData, sunMapIndices.put()));
-		Util::SetResourceName(sunMapIndices.get(), "PBRWater::WaveHeightfieldIndices");
+		sunMapIndices = CreateGridIndexBuffer<uint32_t>(SunMapQuads, "PBRWater::WaveHeightfieldIndices");
 
 		D3D11_TEXTURE2D_DESC texDesc{};
 		texDesc.Width = SunMapSize;
@@ -950,19 +948,9 @@ void PBRWater::UpdateFetchTexture()
 		init[d].SysMemPitch = static_cast<UINT>(field->width * sizeof(uint16_t));
 	}
 
-	winrt::com_ptr<ID3D11Texture2D> texture;
-	if (FAILED(globals::d3d::device->CreateTexture2D(&desc, init.data(), texture.put()))) {
+	fetchTexture = CreateImmutableTexture(desc, init.data(), "PBRWater::Fetch");
+	if (!fetchTexture)
 		logger::warn("[PBR Water] Failed to create the fetch texture");
-		return;
-	}
-	fetchTexture = std::make_unique<Texture2D>(texture.detach(), "PBRWater::Fetch");
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-	srvDesc.Texture2DArray.MipLevels = 1;
-	srvDesc.Texture2DArray.ArraySize = FetchField::Directions;
-	fetchTexture->CreateSRV(srvDesc);
 }
 
 void PBRWater::UpdateTerrainTexture()
@@ -994,23 +982,12 @@ void PBRWater::UpdateTerrainTexture()
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
 	D3D11_SUBRESOURCE_DATA init{ texels.data(), static_cast<UINT>(grid->width * sizeof(uint16_t)), 0 };
-	winrt::com_ptr<ID3D11Texture2D> texture;
-	if (FAILED(globals::d3d::device->CreateTexture2D(&desc, &init, texture.put()))) {
+	terrainTexture = CreateImmutableTexture(desc, &init, "PBRWater::Terrain");
+	if (!terrainTexture) {
 		logger::warn("[PBR Water] Failed to create the terrain texture");
 		uploadedTerrain.reset();
-		return;
 	}
-	terrainTexture = std::make_unique<Texture2D>(texture.detach(), "PBRWater::Terrain");
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = desc.Format;
-	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Texture2D.MipLevels = 1;
-	terrainTexture->CreateSRV(srvDesc);
 }
-
-// ============================================================================
-// Per-frame (render thread)
-// ============================================================================
 
 uint32_t PBRWater::WaveResolutionSize() const
 {
@@ -1133,9 +1110,8 @@ void PBRWater::UpdateFrameConstants()
 		d.Params1 = { std::cos(snap->windDirection), std::sin(snap->windDirection), settings.DisplacementFadeStart, settings.DisplacementFadeEnd };
 		d.Params2 = { o.choppiness, 0.0f, active ? o.displacementBound : 0.0f, static_cast<float>(std::max(ocean.GetMipCount(), 1u) - 1) };
 		d.RefCamPos = { static_cast<float>(snap->refX), static_cast<float>(snap->refY), static_cast<float>(snap->refZ), 0.0f };
-		// Shore waves need the coastline maps the snapshot blends between on the GPU. The clock runs at this frame's
-		// (eased) frequency, but each map's lag omega tau uses the frequency it was traced for, so easing the sea never
-		// sweeps the crests by tau d(omega)/dt. A map is rebuilt when the two differ by more than a few percent.
+		// Each map's lag omega tau uses the frequency it was traced for, so easing the sea never sweeps the crests by
+		// tau d(omega)/dt; a map is rebuilt when the two differ by more than a few percent.
 		const auto& shore = snap->shore;
 		const bool shoreReady = shore.enabled && snap->shoreField && shoreTextures.field == snap->shoreField;
 		const bool blending = shoreReady && snap->shoreBlend < 1.0f && snap->shorePrevious && previousShoreTextures.field == snap->shorePrevious;
@@ -1193,7 +1169,6 @@ void PBRWater::UpdateFrameConstants()
 	d.Draw0 = { 0.0f, static_cast<float>(settings.WireframeMode), static_cast<float>(settings.DebugView), 0.0f };
 	// The loaded cells: their water meets the flat LOD water at the grid's border, so the waves fade out before it.
 	// Read from the cells the grid holds, not TES::currentGridX/Y, which lag the grid.
-	d.Grid0 = { 0.0f, 0.0f, 0.0f, 0.0f };
 	if (const auto tes = RE::TES::GetSingleton(); tes && tes->gridCells && snap && snap->exterior) {
 		const auto* grid = tes->gridCells;
 		int32_t lo[2] = { INT32_MAX, INT32_MAX };
@@ -1252,10 +1227,8 @@ void PBRWater::UpdateFrameConstants()
 	// Wind and rain on the surface.
 	d.Surface0 = { settings.WindRoughness, 0.0f, 0.0f, rainIntensity.load(std::memory_order_acquire) };
 	{
-		// The surface noise bake around the camera (UpdateSurfaceNoise): four texels across a cell of the sediment
-		// patches' finest octave (their third, a quarter of their size), between 0.5 m and 16 m (640 m across at the
-		// defaults). In whole texels, so the samples stay put as the camera moves. Only the sediment is in it: without
-		// Water Clarity nothing is baked (Noise0.z = 0).
+		// Surface noise bake grid (UpdateSurfaceNoise): four texels per cell of the sediment patches' finest octave, clamped to
+		// 0.5-16 m, origin in whole texels so samples stay put as the camera moves. Noise0.z = 0 without Water Clarity.
 		const float finest = settings.TurbidityPatchSize / 4.12f * UnitsPerMetre;
 		const float texel = std::clamp(finest / 4.0f, 0.5f * UnitsPerMetre, 16.0f * UnitsPerMetre);
 		const auto& cameraPos = globals::game::frameBufferCached.GetCameraPosAdjust();
@@ -1269,9 +1242,7 @@ void PBRWater::UpdateFrameConstants()
 	const bool anyWaves = d.Params0.x > 0.5f || d.Shore0.x > 0.5f || d.Ripple0.w > 0.5f;
 	d.Surface1 = { anyWaves ? (settings.EnableWaterline ? 2.0f : 1.0f) : 0.0f, settings.EnableClarity ? 1.0f : 0.0f, settings.FetchScale, settings.VanillaNormalMaps ? 0.0f : 1.0f };
 
-	// The artistic scales the shaders read (PBRWater.hlsli Tune3..Tune5).
 	// The actors' Kelvin wakes (GatherInteractions, main thread).
-	d.WakeInfo = {};
 	if (settings.EnableWakes && kelvinPattern) {
 		if (const auto wakes = wakeSources.load(std::memory_order_acquire)) {
 			const float gravity = static_cast<float>(9.81 * UnitsPerMetre);
@@ -1286,6 +1257,7 @@ void PBRWater::UpdateFrameConstants()
 			d.WakeInfo.x = static_cast<float>(count);
 		}
 	}
+	// The artistic scales the shaders read (PBRWater.hlsli Tune3..Tune5).
 	d.Tune3 = { settings.RippleHorizDisplace, settings.RippleDisplaceClamp, settings.ShoreTrainCycles, 0.0f };
 	d.Tune4 = { settings.ShoreWaveVariation, PBRWaterModel::ShoreCrestLength(settings.DirectionalSpread), settings.DetailNormalCalm, settings.DetailNormalGale };
 	// The weather's water multiplier, which the engine folds into the water form's colours (TESWeather kWaterMultiplier):
@@ -1320,10 +1292,6 @@ void PBRWater::UpdateFrameConstants()
 
 	frameData = d;
 }
-
-// ============================================================================
-// Main thread
-// ============================================================================
 
 PBRWaterModel::SpectrumParams PBRWater::CurrentSpectrumParams(float windSpeed, bool exterior) const
 {
@@ -1907,7 +1875,7 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 				}
 			}
 			// Wading (feet on the bed, under water): moving feet stir the bottom up.
-			if (siltRate > 0.0f && pos.z < flatZ + wave.height - 2.0f) {
+			if (pos.z < flatZ + wave.height - 2.0f) {
 				const auto state = actor->AsActorState();
 				if (state && !state->IsSwimming()) {
 					RE::NiPoint3 velocity;
@@ -2012,10 +1980,6 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 	}
 }
 
-// ============================================================================
-// Hooks
-// ============================================================================
-
 void PBRWater::PostPostLoad()
 {
 	// Unified Water places the water (one mesh everywhere, no LOD water): the shading assumes it and skips the vanilla paths it replaces.
@@ -2119,10 +2083,9 @@ bool PBRWater::BSWaterShader_SetupTechnique::thunk(RE::BSShader* waterShader, ui
 	// After the original: its BeginTechnique sets the descriptors the batch is named by. Before any draw of the batch, so
 	// the batch's pass encloses every draw's own markers (Frame Annotations) instead of interleaving with them.
 	const bool ok = func(waterShader, technique);
-	if (!ok)
-		return false;
 	// The surface seen from below (Underwater) draws too: Water.hlsl's PBR branch, and its batch draws the underwater volume.
-	globals::features::pbrWater.SetupBatch();
+	if (ok)
+		globals::features::pbrWater.SetupBatch();
 	return ok;
 }
 
@@ -2150,7 +2113,7 @@ void PBRWater::BSShaderAccumulator_RenderEffects::thunk(RE::BSShaderAccumulator*
 {
 	// The main view's world pass only: not the reflections, the cubemaps or the first person view.
 	const auto* state = globals::state;
-	if (state->inWorld && !(state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
+	if (PBRWaterDetail::IsMainView(state))
 		globals::features::pbrWater.DrawSpray();
 	func(accumulator, renderFlags);
 }

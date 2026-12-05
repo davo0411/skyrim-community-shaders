@@ -81,23 +81,13 @@ bool PBRWater::EnsureDeferredRecords()
 		const bool typedStore = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support, sizeof(support))) &&
 		                        (support.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE);
 		if (surfaceMaterialCS && typedStore) {
-			D3D11_TEXTURE2D_DESC materialDesc = desc;
-			materialDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 			const std::pair<DXGI_FORMAT, const char*> materials[2] = {
 				{ DXGI_FORMAT_R32G32B32A32_UINT, "PBRWater::Material A" },
 				{ DXGI_FORMAT_R32G32_UINT, "PBRWater::Material B" },
 			};
 			const UINT zeros[4] = {};
 			for (uint32_t i = 0; i < 2; ++i) {
-				materialDesc.Format = materials[i].first;
-				D3D11_SHADER_RESOURCE_VIEW_DESC materialSrv = srvDesc;
-				materialSrv.Format = materialDesc.Format;
-				D3D11_UNORDERED_ACCESS_VIEW_DESC materialUav{};
-				materialUav.Format = materialDesc.Format;
-				materialUav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-				surfaceMaterial[i] = std::make_unique<Texture2D>(materialDesc, materials[i].second);
-				surfaceMaterial[i]->CreateSRV(materialSrv);
-				surfaceMaterial[i]->CreateUAV(materialUav);
+				surfaceMaterial[i] = CreateStateTexture(materials[i].first, materials[i].second, desc.Width, desc.Height);
 				// Pixels no record covers keep this: the lighting's neighbours in a quad may read them.
 				context->ClearUnorderedAccessViewUint(surfaceMaterial[i]->uav.get(), zeros);
 			}
@@ -140,23 +130,8 @@ bool PBRWater::EnsureDeferredRecords()
 	DX::ThrowIfFailed(device->CreateUnorderedAccessView(deferredArgs.get(), &argsUav, deferredArgsUAV.put()));
 	Util::SetResourceName(deferredArgsUAV.get(), "PBRWater::DeferredTileArgs UAV");
 
-	D3D11_BUFFER_DESC tilesDesc{};
-	tilesDesc.ByteWidth = (DeferredLists + 1) * deferredMaxTiles * sizeof(uint32_t);  // then every tile with water
-	tilesDesc.Usage = D3D11_USAGE_DEFAULT;
-	tilesDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-	tilesDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	tilesDesc.StructureByteStride = sizeof(uint32_t);
-	deferredTiles = std::make_unique<Buffer>(tilesDesc, nullptr, "PBRWater::DeferredTiles");
-	D3D11_SHADER_RESOURCE_VIEW_DESC tilesSrv{};
-	tilesSrv.Format = DXGI_FORMAT_UNKNOWN;
-	tilesSrv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-	tilesSrv.Buffer.NumElements = (DeferredLists + 1) * deferredMaxTiles;
-	deferredTiles->CreateSRV(tilesSrv);
-	D3D11_UNORDERED_ACCESS_VIEW_DESC tilesUav{};
-	tilesUav.Format = DXGI_FORMAT_UNKNOWN;
-	tilesUav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	tilesUav.Buffer.NumElements = (DeferredLists + 1) * deferredMaxTiles;
-	deferredTiles->CreateUAV(tilesUav);
+	// Then every tile with water.
+	deferredTiles = CreateStructuredBuffer(sizeof(uint32_t), (DeferredLists + 1) * deferredMaxTiles, "PBRWater::DeferredTiles", true, true);
 
 	deferredMeshes.clear();
 	deferredMeshesFrame = UINT32_MAX;
@@ -195,7 +170,7 @@ void PBRWater::DrawRecordedStencil()
 		const float zero[4] = {};
 		context->ClearRenderTargetView(deferredTags->rtv.get(), zero);
 	}
-	deferredMeshes.push_back(DeferredMesh{ cachedDrawStart });
+	deferredMeshes.push_back(cachedDrawStart);
 
 	auto& batch = deferredBatch;
 	if (!batch.recording) {
@@ -371,18 +346,10 @@ void PBRWater::ClassifyDeferredTiles()
 	context->CSSetConstantBuffers(12, 1, &savedFrameCb);
 	context->CSSetShaderResources(0, 2, savedSrvs);
 	context->CSSetUnorderedAccessViews(0, 2, savedUavs, nullptr);
-	if (savedCb)
-		savedCb->Release();
-	if (savedFrameCb)
-		savedFrameCb->Release();
-	for (auto* view : savedSrvs) {
-		if (view)
-			view->Release();
-	}
-	for (auto* uav : savedUavs) {
-		if (uav)
-			uav->Release();
-	}
+	ReleaseRef(savedCb);
+	ReleaseRef(savedFrameCb);
+	ReleaseRefs(savedSrvs);
+	ReleaseRefs(savedUavs);
 }
 
 bool PBRWater::BakeSurfaceMaterial(ID3D11ShaderResourceView* depthSRV)
@@ -445,7 +412,7 @@ bool PBRWater::DrawDeferredSurface()
 		DeferredFallback("the stencil pass recorded no mesh this frame");
 		return false;
 	}
-	const auto mesh = std::find_if(deferredMeshes.begin(), deferredMeshes.end(), [&](const DeferredMesh& m) { return m.startIndex == cachedDrawStart; });
+	const auto mesh = std::find(deferredMeshes.begin(), deferredMeshes.end(), cachedDrawStart);
 	if (mesh == deferredMeshes.end()) {
 		DeferredFallback("the stencil pass did not record this mesh");
 		return false;
@@ -513,10 +480,7 @@ bool PBRWater::DrawDeferredSurface()
 	ID3D11Buffer* vertexCbs[3] = {};
 	context->VSGetConstantBuffers(0, 3, vertexCbs);
 	context->PSSetConstantBuffers(8, 3, vertexCbs);
-	for (auto* buffer : vertexCbs) {
-		if (buffer)
-			buffer->Release();
-	}
+	ReleaseRefs(vertexCbs);
 
 	D3D11_VIEWPORT viewport{};
 	UINT viewports = 1;
@@ -610,7 +574,7 @@ bool PBRWater::DrawDistantHalfRate(uint32_t slot, DeferredDrawCB data)
 	data.viewport = { half.Width, half.Height, 0.0f, 0.0f };
 	data.mode[0] = list;
 	data.mode[1] = DeferredHalf;
-	// A fixed sample: rotating it each frame moved every pixel's value (a 1-in-4 point sample of glints and foam, reweighted
+	// A fixed sample: rotating it each frame would move every pixel's value (a 1-in-4 point sample of glints and foam, reweighted
 	// by DeferredFar.hlsl) on a 4-frame cycle, which the temporal filter cannot hide.
 	data.mode[2] = 0;
 	deferredCB->Update(data);

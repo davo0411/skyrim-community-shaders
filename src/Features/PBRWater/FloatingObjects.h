@@ -2,9 +2,7 @@
 
 #include "WaveModel.h"
 
-#include <atomic>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -161,7 +159,6 @@ private:
 		float flatZ = 0.0f;
 		float omegaHeave = 1.0f;  ///< rad/s
 		float omegaTilt = 1.0f;
-		float massKg = 1.0f;  ///< displaced water
 
 		float heave = 0.0f, heaveVel = 0.0f;
 		float driftX = 0.0f, driftVelX = 0.0f;  ///< orbital surge / sway (units)
@@ -216,9 +213,9 @@ private:
 	/** @brief Main thread: this frame's hull masks for the render thread. */
 	void PublishMasks(const RE::NiPoint3& camera);
 
-	std::unordered_map<RE::FormID, Floater> floaters;     ///< by hull form ID
-	std::unordered_map<RE::FormID, RE::FormID> owner;     ///< any moving reference -> its hull
-	std::unordered_map<RE::FormID, RE::FormID> riding;    ///< actor -> the hull it last stood on
+	std::unordered_map<RE::FormID, Floater> floaters;   ///< by hull form ID
+	std::unordered_map<RE::FormID, RE::FormID> owner;   ///< any moving reference -> its hull
+	std::unordered_map<RE::FormID, RE::FormID> riding;  ///< actor -> the hull it last stood on
 	/** @brief An actor in furniture on a hull: the engine holds it at the furniture's rest place, so its 3D is moved. */
 	struct Seated
 	{

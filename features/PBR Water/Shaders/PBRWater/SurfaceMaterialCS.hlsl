@@ -1,5 +1,4 @@
-// ============================================================================ PBR Water - the deferred surface's
-// material (PBRWater::BakeSurfaceMaterial).
+// PBR Water - the deferred surface's material (PBRWater::BakeSurfaceMaterial).
 //
 // After the stencil pass this pass evaluates the waves, shore train and foam coverage once for every recorded pixel
 // (PBRWater::EvaluateSurface), rebuilding each from its record as PBRWaterDeferred::Resolve does, and writes the

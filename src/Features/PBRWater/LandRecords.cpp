@@ -648,7 +648,6 @@ namespace PBRWaterLand
 			}
 		}
 		FillGaps(grid->heights, known, grid->width, grid->height);
-		grid->BuildBlockMinima();
 		return grid;
 	}
 }

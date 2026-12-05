@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the projected grids' vertices (ProjectedGrid::Build), once a frame for every pass that draws them. One grid
 // per water level on screen (the sea's, each lake's), each its own run of the buffers (GridLevel).
 //
@@ -19,7 +18,6 @@
 //           the spacing to its neighbours on the plane, so a cell never carries a wave shorter than itself.
 // FlagCS    each cell's two triangles into the cells' index buffer; a cell no water shows in is degenerate.
 // The vertices hold camera-relative positions (Water.hlsl GridWaterVertex brings them into the draw's model space).
-// ============================================================================
 
 #include "PBRWater/ComputeTessellation.hlsli"
 #include "PBRWater/PBRWater.hlsli"
@@ -56,14 +54,20 @@ float3 Cast(float2 ndc, PBRWaterGrid::Level l)
 	return dot(hit.xy, hit.xy) < l.plane.y * l.plane.y ? hit : far;
 }
 
-/// Whether one of the level's cells (SeaLevels, at absolute `level`) lies within `reach` (at most 2048 units) of absolute `absXY`.
+/// Whether the exterior cell under absolute `absXY` is one of the level's cells (SeaLevels, at absolute `level`).
+bool LevelCellAt(float2 absXY, float level)
+{
+	float2 cell = floor(absXY * (1.0 / 4096.0)) - Cells.xy;
+	return all(cell >= 0.0) && all(cell < Cells.zw) && abs(PBRWater::SeaLevels.Load(int3(cell, 0)) - level) < 2.0;
+}
+
+/// Whether one of the level's cells lies within `reach` (at most 2048 units) of absolute `absXY`.
 bool LevelWaterNear(float2 absXY, float reach, float level)
 {
 	bool near = false;
 	[unroll] for (uint k = 0; k < 4; k++)
 	{
-		float2 cell = floor((absXY + float2(k & 1 ? reach : -reach, k & 2 ? reach : -reach)) * (1.0 / 4096.0)) - Cells.xy;
-		if (all(cell >= 0.0) && all(cell < Cells.zw) && abs(PBRWater::SeaLevels.Load(int3(cell, 0)) - level) < 2.0)
+		if (LevelCellAt(absXY + float2(k & 1 ? reach : -reach, k & 2 ? reach : -reach), level))
 			near = true;
 	}
 	return near;
@@ -305,8 +309,7 @@ PBRWaterTess::Vertex Evaluate(float2 g, PBRWaterGrid::Level l)
 	// The spacing's longer side on the plane: the waves shorter than it are filtered out of the displacement.
 	float spacing = max(distance(GridPoint(g + float2(1.0, 0.0), l), p), distance(GridPoint(g + float2(0.0, 1.0), l), p));
 	float2 absXY = p.xy + FrameBuffer::CameraPosAdjust.xy;
-	// Far from the level's water (farther than any wave carries it sideways) the waves are not evaluated: FlagCS hides the
-	// cells there.
+	// Far from the level's water the waves are not evaluated: FlagCS hides the cells there.
 	PBRWater::VertexWaves waves = (PBRWater::VertexWaves)0;
 	waves.surface.shore = float4(0.0, 0.0, 0.0, p.z);
 	float groundAbove = -1e9;
@@ -362,8 +365,7 @@ bool WaterCanShow(float3 p[4], float4 ground, float level)
 	bool covered = false;
 	[unroll] for (uint k = 0; k < 4; k++)
 	{
-		float2 cell = floor(float2(k & 1 ? hi.x : lo.x, k & 2 ? hi.y : lo.y) * (1.0 / 4096.0)) - Cells.xy;
-		if (all(cell >= 0.0) && all(cell < Cells.zw) && abs(PBRWater::SeaLevels.Load(int3(cell, 0)) - level) < 2.0)
+		if (LevelCellAt(float2(k & 1 ? hi.x : lo.x, k & 2 ? hi.y : lo.y), level))
 			covered = true;
 	}
 	if (!covered)

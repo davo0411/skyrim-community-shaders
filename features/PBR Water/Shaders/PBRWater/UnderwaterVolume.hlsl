@@ -1,4 +1,3 @@
-// ============================================================================
 // PBR Water - the water around the camera under the surface (PBRWater::DrawUnderwaterVolume), in place of the game's
 // underwater fog (PBRWater zeroes each water form's underwater fog amount): the composite over the scene.
 //
@@ -8,7 +7,6 @@
 // bilinear taps weighted by distance similarity, so edges take the nearest surface's light), or in closed form without
 // shafts. Dual-source blending: SV_Target0 is added, SV_Target1 multiplies what is there. The surface seen from below
 // draws over its own pixels afterwards with the same water (Water.hlsl, UNDERWATER).
-// ============================================================================
 
 struct VSOutput
 {
@@ -26,7 +24,7 @@ VSOutput VS(uint id : SV_VertexID)
 }
 #else
 
-#include "PBRWater/UnderwaterLight.hlsli"
+#	include "PBRWater/UnderwaterLight.hlsli"
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> ShaftLight : register(t1);  // UnderwaterShaftsCS: rgb in-scattered light, a distance (units)
@@ -75,7 +73,8 @@ PSOutput PS(VSOutput input)
 
 /// The shafts' march at half resolution (drawn into UnderwaterShaftsCS's input, half-size viewport): one pixel of every
 /// 2x2, a different one each frame (Half.zw).
-float4 MarchPS(VSOutput input) : SV_Target0
+float4 MarchPS(VSOutput input) :
+	SV_Target0
 {
 	float2 halfPixel = floor(input.position.xy);
 	float2 pixel = min(halfPixel * 2.0 + Half.zw * 2.0 + 0.5, Viewport.xy - 0.5);

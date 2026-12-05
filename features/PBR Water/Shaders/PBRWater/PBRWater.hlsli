@@ -6,8 +6,7 @@
 #include "Common/Math.hlsli"
 #include "PBRWater/Noise.hlsli"
 
-// ============================================================================ PBR Water - shared constants, resources
-// and the wave model.
+// PBR Water - shared constants, resources and the wave model.
 //
 // The open water is an FFT ocean (Tessendorf 2001): four world-anchored cascades of 1000, 162, 26.3 and 4.27 m, each
 // one band of a JONSWAP wind sea plus swell, synthesised every frame on the GPU (OceanSpectrumCS, OceanFFTCS,
@@ -33,7 +32,6 @@
 //   Ang et al., "The Technical Art of Sea of Thieves" (SIGGRAPH 2018 Talks) - foam/scatter breakdown
 //   GarrettGunnell/Water (Acerola, MIT, Copyright (c) 2023 Garrett Gunnell) - the open-sea foam: per-cascade Jacobian
 //     accumulated in OceanAssembleCS, summed and drawn as below (FftFoam)
-// ============================================================================
 
 #define PBRW_CASCADES 4
 #define PBRW_MAX_HULLS 8       // PBRWater::MaxHullMasks
@@ -148,9 +146,6 @@ namespace PBRWater
 	bool SkipVanillaNormals() { return Surface1.w > 0.5; }
 	float Gravity() { return Params0.w; }
 
-	// ------------------------------------------------------------------------
-	// Spatial context: everything that makes the spectrum vary over the map.
-	// ------------------------------------------------------------------------
 	/// How the shore waves reach this point: the coastline map (ShoreField in WaveModel.h).
 	struct ShoreRay
 	{
@@ -378,7 +373,7 @@ namespace PBRWater
 	 * ShoreField0 through a cubic B-spline (four bilinear taps; Sigg and Hadwiger 2005). Bilinear interpolation of the
 	 * travel time is only continuous: the crests (its isolines) kink at every texel edge, 1.8 m apart, which a breaker's
 	 * sharp lip draws as a row of teeth along its crest. Next to texels the waves never reached (their travel time is
-	 * huge) the bilinear value is kept, as before.
+	 * huge) the bilinear value is kept.
 	 */
 	float4 SampleShoreField0(float2 uv)
 	{
@@ -553,10 +548,9 @@ namespace PBRWater
 	/**
 	 * Everything that makes the sea vary over the map, at undisplaced camera-relative `positionWS`.
 	 * @param withGradient also work out the terrain's gradient (WaveContext::terrainGrad: eight more loads), which only
-	 *   the
-	 *                     geometry's hold over the bed reads (DisplaceSurface)
-	 * @param river 1 on a river's mesh: no FFT sea and no breakers, only the shore train's fetch-limited waves and the
-	 *   ripples
+	 *                     the geometry's hold over the bed reads (DisplaceSurface)
+	 * @param river        1 on a river's mesh: no FFT sea and no breakers, only the shore train's fetch-limited waves and
+	 *                     the ripples
 	 */
 	WaveContext BuildWaveContext(float3 positionWS, float damping, bool withGradient, float river = 0.0)
 	{
@@ -798,7 +792,7 @@ namespace PBRWater
 	}
 
 	/// Adds cascade `c`: `vertical` scales heights and slopes, `horizontal` the choppy displacement.
-	void AddCascade(inout WaveSums sums, uint c, float vertical, float horizontal, float4 displacement, float4 derivatives)
+	void AddCascade(inout WaveSums sums, float vertical, float horizontal, float4 displacement, float4 derivatives)
 	{
 		sums.displacement += float3(displacement.xy * horizontal, displacement.z * vertical);
 		sums.dzdx += derivatives.x * vertical;
@@ -938,7 +932,7 @@ namespace PBRWater
 					float horizontal = vertical * steepnessScale;
 					float4 d = OceanDisplacement.SampleLevel(OceanSampler, uv, lod);
 					float4 g = OceanDerivatives.SampleLevel(OceanSampler, uv, lod);
-					AddCascade(sums, c, vertical, horizontal, d, g);
+					AddCascade(sums, vertical, horizontal, d, g);
 					if (previous) {
 						float4 dp = OceanPreviousDisplacement.SampleLevel(OceanSampler, uv, lod);
 						sums.previous += float3(dp.xy * horizontal, dp.z * vertical);
@@ -1065,7 +1059,7 @@ namespace PBRWater
 					// Fading towards the mean: its share of the read, and the band's variance for the rest.
 					float kept = 1.0 - filtered;
 					float horizontal = vertical * steepnessScale;
-					AddCascade(sums, c, vertical * kept, horizontal * kept, d, g);
+					AddCascade(sums, vertical * kept, horizontal * kept, d, g);
 					sums.foam += saturate(vertical) * (foam * kept + FoamCascadeOffset[c]);
 					float variance = max(s.z - dot(g.xy, g.xy), 0.0);
 					float texelsPerUV = rcp(Cascade0[c].x * Cascade0[c].w);
@@ -1103,9 +1097,6 @@ namespace PBRWater
 		return o;
 	}
 
-	// ------------------------------------------------------------------------
-	// Low-frequency surface noise: drifting sediment plumes tens of metres across.
-	// ------------------------------------------------------------------------
 	float ClarityTime() { return Optics0.z; }
 
 	/// Drifting, plume-shaped sediment patches in [0, 1]: 0 clearest, 1 murkiest.
@@ -1140,9 +1131,6 @@ namespace PBRWater
 		return noise;
 	}
 
-	// ------------------------------------------------------------------------
-	// Interactive ripples (GPU wave-equation simulation centred on the camera)
-	// ------------------------------------------------------------------------
 	/// The ripple simulation's uv at absolute `absXY` for a grid cornered at `origin`; false outside it or when off.
 	bool RippleUV(float2 absXY, float2 origin, out float2 uv)
 	{
@@ -1227,10 +1215,6 @@ namespace PBRWater
 		return grad * BorderFade(uv);
 	}
 
-	// ------------------------------------------------------------------------
-	// Waterline
-	// ------------------------------------------------------------------------
-
 	/// Largest vertical reach of the surface (units): waves within their statistical bound (doubled for the fetch
 	/// energy gain), the shore train (shoaled to about the deep-water height, crest up to 2A above the mean), the
 	/// surf's run-up and the ripples. Used to clamp, which also flushes NaN.
@@ -1286,9 +1270,6 @@ namespace PBRWater
 		return bed > water + 0.05 * UnitsPerMetre;
 	}
 
-	// ------------------------------------------------------------------------
-	// Full surface displacement used by geometry (VS / DS)
-	// ------------------------------------------------------------------------
 	struct SurfaceDisplacement
 	{
 		float3 current;

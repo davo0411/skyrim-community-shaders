@@ -48,8 +48,7 @@ struct PBRWater : Feature
 
 	/**
 	 * @brief User settings. Physics (gravity, the index of refraction, JONSWAP, Miche and McCowan limits, the foam's
-	 *   measured
-	 * albedo...) stays in the code; everything here is a guess, an artistic scale or a quality knob. Lengths are metres
+	 * measured albedo...) stays in the code; everything here is a guess, an artistic scale or a quality knob. Lengths are metres
 	 * unless the comment says units (1 m = 70 units).
 	 */
 	struct Settings
@@ -330,11 +329,6 @@ struct PBRWater : Feature
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	/**
-	 * The engine's "camera under water" setter. Besides TESWaterSystem::playerUnderwater it writes a global copy, from
-	 * which every water shader property takes its kUnderwater flag (the underwater technique). The engine also calls it
-	 * from the player, so the camera's own position against the displaced surface decides (UpdateCameraWater).
-	 */
 	/** @brief Trims or skips the engine's water reflection cubemap render (Settings::EngineReflections). */
 	struct TESWaterReflections_UpdateActor
 	{
@@ -344,6 +338,11 @@ struct PBRWater : Feature
 	/** @brief The engine reflection mode in effect: the setting, limited by what the other features need from the cubemap. */
 	int EffectiveEngineReflections() const;
 
+	/**
+	 * The engine's "camera under water" setter. Besides TESWaterSystem::playerUnderwater it writes a global copy, from
+	 * which every water shader property takes its kUnderwater flag (the underwater technique). The engine also calls it
+	 * from the player, so the camera's own position against the displaced surface decides (UpdateCameraWater).
+	 */
 	struct TESWaterSystem_SetUnderwater
 	{
 		static void thunk(RE::TESWaterSystem* waterSystem, bool underwater, float height);
@@ -436,7 +435,6 @@ private:
 	void UpdateCameraWater(const PBRWaterModel::WaveSnapshot& snapshot, bool exterior);
 	/** @brief Render thread, before the world is drawn: applies the main thread's camera-under-water state again. */
 	void ApplyCameraWater();
-	/** @brief Render thread: puts back the samplers SetupDraw replaced. */
 	/** @brief Render thread: compiles the Skylighting occluder's vertex shader. */
 	void CompileOccluder();
 	/** @brief Render thread: uploads the foam texture once its bake (started in SetupResources) is done. */
@@ -470,11 +468,6 @@ private:
 		float4 unused[2]{};
 		uint32_t mode[4] = {};  ///< x the tile list drawn, y DeferredFull or DeferredHalf, z the half-rate pass's sample rotation
 	};
-	/// A grid the stencil pass recorded this frame.
-	struct DeferredMesh
-	{
-		uint32_t startIndex = 0;  ///< its key (GridMeshStart - its slot)
-	};
 	// The stencil pass's record (Deferred.hlsli): SV_Target2-5 there, t38-t41 of the surface.
 	std::unique_ptr<Texture2D> deferredTags;              ///< R32_UINT: tag, vertex alpha, 16 bits of the depth
 	std::unique_ptr<Texture2D> deferredWaves;             ///< R16G16B16A16_FLOAT: the waves' displacement, the waves without the surf
@@ -486,7 +479,7 @@ private:
 	winrt::com_ptr<ID3D11UnorderedAccessView> deferredArgsUAV;
 	std::unique_ptr<Buffer> deferredTiles;  ///< per list: its tiles (t101 of the vertex stage)
 	uint32_t deferredMaxTiles = 0;
-	std::vector<DeferredMesh> deferredMeshes;  ///< this frame's recorded meshes, by tag - 1
+	std::vector<uint32_t> deferredMeshes;  ///< start index (GridMeshStart - slot) of each grid the stencil pass recorded this frame, by tag - 1
 	uint32_t deferredMeshesFrame = UINT32_MAX;
 	uint32_t deferredTilesFrame = UINT32_MAX;
 	// The surface's material (PBRWater/SurfaceMaterialCS.hlsl, Material.hlsli): the waves, shore train and foam coverage of every
