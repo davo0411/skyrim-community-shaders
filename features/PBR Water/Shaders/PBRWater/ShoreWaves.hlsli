@@ -36,14 +36,27 @@ namespace PBRWater
 	 * @param coast the waterline the wave runs to (CoastPoint)
 	 * @param index the wave's number (ShoreWaveAt)
 	 */
+	/**
+	 * Value noise for the wave heights: two lattices turned against each other and the world's axes, averaged and
+	 * brought back to one noise's contrast. A single lattice's cubic fade flattens along its cell lines, and the
+	 * breaking edge (the stage is steep in the height) followed those creases as straight lines and right angles
+	 * across the surf. Mirrors PBRWaterModel::ShoreSetNoise.
+	 */
+	float ShoreSetNoise(float2 q)
+	{
+		float a = ValueNoise(float2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y));
+		float b = ValueNoise(float2(-0.28 * q.x - 0.96 * q.y, 0.96 * q.x - 0.28 * q.y) + 19.7);
+		return 0.5 + (a + b - 1.0) * 0.70710678;
+	}
+
 	float ShoreSet(float2 coast, float index)
 	{
 		float crest = max(Tune4.y * Shore3.w, 1.0);
-		float group = ValueNoise(coast / (3.0 * crest) + index * float2(0.13, 0.07));
+		float group = saturate(ShoreSetNoise(coast / (3.0 * crest) + index * float2(0.13, 0.07)));
 		float2 seed = float2(Hash12(float2(index, 3.7)), Hash12(float2(index, 11.3))) * 61.0;
-		// Value noise bunches around its middle: stretched towards uniform before the Rayleigh transform sqrt(-ln(1 - u)),
-		// whose mean is Gamma(3/2) = 0.8862.
-		float u = clamp(0.5 + 1.7 * (ValueNoise(coast / crest + seed) - 0.5), 0.03, 0.97);
+		// Value noise bunches around its middle: stretched towards a uniform draw before the Rayleigh transform
+		// sqrt(-ln(1 - u)), whose mean over a uniform u is Gamma(3/2) = 0.8862.
+		float u = clamp(0.5 + 1.7 * (ShoreSetNoise(coast / crest + seed) - 0.5), 0.03, 0.97);
 		float rayleigh = sqrt(-log(1.0 - u)) * 1.128379;
 		return clamp(1.0 + Tune4.x * (lerp(0.6, 1.4, group) * rayleigh - 1.0), 0.1, ShoreSetCeiling);
 	}
@@ -88,10 +101,18 @@ namespace PBRWater
 		return Shore1.x * w;
 	}
 
-	/// The phase of the shore train (rad): each cycle is one wave, rising towards the sea. Mirrors the CPU's ShorePhase.
-	float ShorePhase(ShoreRay ray, float2 coast, float clock)
+	/**
+	 * The phase of the shore train in waves (each cycle is one wave, rising towards the sea), less `whole` whole waves of
+	 * the clock: the wave's number is `whole + floor(cycles)`. The clock runs to 1024 waves (6434 rad), where a float
+	 * steps by half a milliradian; added to a point's own terms before its whole waves come off, it rounds every vertex's
+	 * phase to that step, and a curling lip (whose tip moves ten times as far as the phase) draws the rounding as teeth.
+	 * Mirrors the CPU's mainCycles (in double there).
+	 */
+	float ShoreCycles(ShoreRay ray, float2 coast, float clock, out float whole)
 	{
-		return clock + ray.phaseLag + Math::TAU * (ray.along + ShoreWobble(coast, clock));
+		float clockCycles = clock / Math::TAU;
+		whole = floor(clockCycles);
+		return (clockCycles - whole) + ray.phaseLag / Math::TAU + ShoreWobble(coast, clock);
 	}
 
 	/// One lookup of the wave profile. Mirrors PBRWaterModel::ShoreProfileTable::At.
@@ -125,7 +146,14 @@ namespace PBRWater
 	{
 		float4 shape = ShoreProfileAt(phase, stage, 0.0);
 		[branch] if (h > 0.0)
-			shape = 0.5 * shape + 0.25 * (ShoreProfileAt(phase + h, stage, 0.0) + ShoreProfileAt(phase - h, stage, 0.0));
+		{
+			float4 near = ShoreProfileAt(phase + h, stage, 0.0) + ShoreProfileAt(phase - h, stage, 0.0);
+			// Coarse sampling (distant, grazing rows nearly along the crest): the three taps still pass the sharp crest's
+			// harmonics, which alias into scallops along it. 1-4-6-4-1 cuts them.
+			[branch] if (h > 0.03)
+				shape = 0.375 * shape + 0.25 * near + 0.0625 * (ShoreProfileAt(phase + 2.0 * h, stage, 0.0) + ShoreProfileAt(phase - 2.0 * h, stage, 0.0));
+			else shape = 0.5 * shape + 0.25 * near;
+		}
 		return shape;
 	}
 
@@ -143,17 +171,19 @@ namespace PBRWater
 	}
 
 	/**
-	 * A wave's stage (ShoreProfile.h) from `ratio`, its shoaled height over the breaker limit under its crest. Up to the
-	 * limit the stage follows the ratio. Past it, breaking runs on the distance travelled since the break point in breaker
-	 * heights, (1 - ratio^-4/5) / (gamma m) on a slope m (Green's law). A plunger's lip lands after Galvin's (1969)
-	 * x_p = (4.0 - 9.25 m) H_b and the tube is gone within about half a plunge length more (Svendsen 1984; Peregrine
-	 * 1983); a spiller has no tube, so the plunge length shrinks with `plunging`. Mirrors PBRWaterModel::ShoreBreakerStage.
+	 * A wave's stage (ShoreProfile.h) from `ratio`, its shoaled height over the breaker limit under its crest. Up to
+	 * the limit the stage is half the cube of the ratio: a wave stays a swell until it is within a quarter of its limit
+	 * (a few per cent of the depth at the break point, as shoaling is slow), then steepens and turns over as it breaks. Past it, breaking runs on the distance travelled since the break point in
+	 * breaker heights, (1 - ratio^-4/5) / (gamma m) on a slope m (Green's law depth h_b ratio^-4/5). A plunger's lip
+	 * lands after Galvin's (1969) x_p = (4.0 - 9.25 m) H_b and the tube is gone within about half a plunge length more
+	 * (Svendsen 1984; Peregrine 1983); a spiller has no tube, so the plunge length shrinks with `plunging`. The bore
+	 * then runs in to the waterline. Mirrors PBRWaterModel::ShoreBreakerStage.
 	 * @param index the breaker index gamma (ShoreBreakerIndex)
 	 * @param plunging 0..1 how much of a plunger the breaker is (ShoreBreakerPlunging)
 	 */
 	float ShoreBreakerStage(float ratio, float slope, float index, float plunging)
 	{
-		float stage = ratio / (1.0 + ratio);
+		float stage = 0.5 * ratio * ratio * ratio;
 		[branch] if (ratio > 1.0)
 		{
 			float m = clamp(slope, 0.01, 0.3);
@@ -234,13 +264,11 @@ namespace PBRWater
 	/// One wave of a train, as a point on it sees it.
 	struct ShoreWave
 	{
-		float phase;        // where this point is on the wave: 0 the trough ahead of it, 1 the trough behind
-		float index;        // the wave's number
-		float stage;        // its life, 0 deep water, 0.5 reaching its limit, 1 the bore at the shore
-		float height;       // trough to crest (m)
-		float wavelength;   // here (units)
-		float whelp;        // height (m) of the crests trailing the wave's front (ShoreWhelps); 0 where it has none
-		float whelpLength;  // their wavelength (units)
+		float phase;       // where this point is on the wave: 0 the trough ahead of it, 1 the trough behind
+		float index;       // the wave's number
+		float stage;       // its life, 0 deep water, 0.5 reaching its limit, 1 the bore at the shore
+		float height;      // trough to crest (m)
+		float wavelength;  // here (units)
 	};
 
 	/// Height (m) the sea's dominant waves arrive with from deep water, before shoaling. Mirrors the CPU's ShoreDeepHeight.
@@ -250,55 +278,9 @@ namespace PBRWater
 	}
 
 	/**
-	 * The whelps of an undular bore: a bore weak against its depth (Froude number below about 1.3) rides on a train of
-	 * smaller crests a few depths apart (Favre 1935; Chanson 2009); water deepening inshore of a bar frees the wave's
-	 * harmonics the same way (Beji and Battjes 1993). Mirrors PBRWaterModel::ShoreWhelpAmplitude.
-	 * @param wave the wave, with phase, stage and height set
-	 * @param depthA the depth under the point the whelps trail (m)
-	 * @param crestDepth the depth under the wave's crest (m)
-	 * @return the height (m) of the first crest behind the front
-	 */
-	float ShoreWhelpAmplitude(ShoreWave wave, float depthA, float crestDepth)
-	{
-		float froude = ShoreBoreCrest * wave.height / depthA;
-		float weakBore = (1.0 - smoothstep(0.25, 0.5, froude)) * smoothstep(0.7, 0.85, wave.stage);
-		float barLee = smoothstep(1.0, 1.6, depthA / crestDepth) * smoothstep(0.25, 0.4, wave.stage);
-		return Shore3.y * max(weakBore, barLee) * 0.3 * wave.height;
-	}
-
-	/**
-	 * The whelps' height above the wave's profile and its rate of change with the phase (units of `amplitude`): crests
-	 * of spacing `spacing` from the wave's crest (ShoreCrestPhase) back, dying away within a few spacings. Mirrors
-	 * PBRWaterModel::ShoreWhelps.
-	 * @param x the phase on the wave
-	 * @param stage the wave's stage
-	 * @param amplitude height of the first crest
-	 * @param lambda the wave's wavelength (units)
-	 * @param spacing the whelps' wavelength (units)
-	 */
-	float2 ShoreWhelps(float x, float stage, float amplitude, float lambda, float spacing)
-	{
-		float anchor = ShoreCrestPhase(stage);
-		float2 o = 0.0;
-		[branch] if (amplitude > 0.0 && x > anchor)
-		{
-			float c = lambda / spacing;  // whelps per phase
-			float s = (x - anchor) * c;
-			float e = exp(-s / 2.2);
-			float t = saturate((x - 0.75) / 0.22);
-			float tail = 1.0 - t * t * (3.0 - 2.0 * t);  // gone by the end of the wave, where the next begins
-			float dTail = -6.0 * t * (1.0 - t) / 0.22;
-			float b = 0.5 - 0.5 * cos(Math::TAU * s);
-			float dB = Math::PI * c * sin(Math::TAU * s);
-			o = amplitude * float2(e * tail * b, e * (dTail * b + tail * dB - c / 2.2 * tail * b));
-		}
-		return o;
-	}
-
-	/**
-	 * The depth (m) a wave answers to when its crest stands at absolute `absXY` (ShoreField::crestDepth): averaged along
-	 * the crest and never more than the least it crossed coming in, so breaking is never undone. Mirrors
-	 * ShoreField::CrestDepthAt.
+	 * The depth (m) a wave answers to when its crest stands at absolute `absXY` (ShoreField::crestDepth): averaged
+	 * along the crest and held near the least it crossed coming in, so a wave that broke on a bar crosses the deeper
+	 * water behind it as a bore, re-forming within a couple of wavelengths. Mirrors ShoreField::CrestDepthAt.
 	 * @param fallback the depth to use outside the shore field (m)
 	 */
 	float ShoreCrestDepth(float2 absXY, float fallback)
@@ -315,13 +297,17 @@ namespace PBRWater
 	{
 		ShoreRay ray = ctx.shore;
 		ShoreWave o;
-		float cycles = ShorePhase(ray, coast, clock) / Math::TAU;
-		o.index = floor(cycles);
-		o.phase = cycles - o.index;
+		float whole;
+		float cycles = ShoreCycles(ray, coast, clock, whole);
+		float wave = floor(cycles);
+		o.index = whole + wave;
+		o.phase = cycles - wave;
 		float omega = max(Shore4.x, 1e-3);
-		o.wavelength = Math::TAU / (omega * max(ray.slowness, 1e-6));
+		// No longer than in deep water (phase speed g / omega): a bilinear read across rays that disagree shortens the slowness.
+		o.wavelength = Math::TAU / (omega * max(ray.slowness, omega / GravityMetres * MetresPerUnit));
 
-		// Everything is decided where the crest stands as it breaks, by a depth that only falls, so the stage only advances.
+		// Everything about the wave is decided where its crest stands as it breaks, and by a depth that falls as the wave
+		// comes in (relaxing back only behind a bar or a rock), so its stage advances.
 		float crestDepth = max(ShoreCrestDepth(absXY + ray.direction * ((o.phase - ShoreCrestReference) * o.wavelength), ctx.depth * MetresPerUnit), 0.05);
 		float deep = ShoreDeepHeight(ctx) * ShoreSet(coast, o.index);
 		float shoaled = deep * ShoalingCoefficient(omega, crestDepth);
@@ -333,17 +319,6 @@ namespace PBRWater
 		o.stage = min(ShoreBreakerStage(shoaled / limit, ctx.shore.slope, index, ShoreBreakerPlunging(ShoreBreakerIribarren(ctx))), lerp(0.42, 1.0, ctx.beach));
 		o.height = ShoreBoreHeight(o.height, o.stage, shoaled / limit, ctx.shore.slope, index, crestDepth);
 
-		// The whelps trail the crest (a weak bore or a bar's lee); the depth under them is the same all along the wave.
-		o.whelp = 0.0;
-		o.whelpLength = o.wavelength;
-		[branch] if (Shore3.y > 0.0 && o.stage > 0.25)
-		{
-			float anchorBed = TerrainHeight(absXY + ray.direction * ((o.phase - ShoreCrestPhase(o.stage)) * o.wavelength));
-			float anchorDepth = max((ctx.waterZ - anchorBed) * MetresPerUnit, 0.05);
-			o.whelp = ShoreWhelpAmplitude(o, anchorDepth, crestDepth);
-			// Spaced at a few depths.
-			o.whelpLength = clamp(8.0 * anchorDepth * UnitsPerMetre, o.wavelength / 24.0, o.wavelength / 2.5);
-		}
 		return o;
 	}
 
@@ -361,38 +336,36 @@ namespace PBRWater
 	// A wave is one hump through its life (ShoreShapeAt, ShoreHump; baked into the profile table by ShoreProfile.cpp): it
 	// peaks as it shoals, its crest runs ahead as it breaks, and it becomes a bore with a steep front and a long back.
 	//
-	// Where the mesh is fine enough the wave also curls over: the water above a pivot on the front face turns forward
-	// about it, most at the crest (the lip's tip), and is thrown ahead into the trough (Longuet-Higgins' overturning jet,
-	// timed by Galvin's plunge distance, ShoreBreakerStage). Once the jet lands the tube's roof falls onto the water below
-	// and slides back to its place in the bore, and the splash-up (ShoreCurlSplash) rises where the jet lands.
+	// Where the mesh is fine enough the wave also curls over. The water above a pivot on the front face turns forward
+	// about it, most at the crest, which becomes the lip's tip, and is thrown ahead into the trough (the shape of
+	// Longuet-Higgins' overturning jet; the timing is Galvin's plunge distance, ShoreBreakerStage). The surface stays
+	// one sheet, so the lip's underside faces down and the face is seen through the tube. Once the jet lands the tube's
+	// roof falls onto the water below and slides back to its place in the bore, and the trough water it strikes is
+	// thrown up and outwards (ShoreSplash) as churned white water (ShoreSplashFoam, the aeration), with the spray.
 	//
-	// The curl is kept apart from the surface it rides on (ShoreTrain::lip). Geometry only: the CPU mirror rides the
-	// uncurled wave.
-	static const float ShoreCurlAngle = 2.3;   // turn of the crest at full curl (rad)
-	static const float ShoreCurlThrow = 1.0;   // how far the lip is thrown ahead of the face at full curl (wave heights)
+	// The curl is kept apart from the surface it rides on (ShoreTrain::lip), which near the shore is the surf
+	// simulation's. Geometry only: the CPU mirror rides the uncurled wave.
+	// ------------------------------------------------------------------------
+	// The crest pitches forward over a steepening face rather than throwing a long tube: a mesh whose vertices stay on
+	// the water's surface cannot carry a thin overturned sheet without folding and stretching, and the whitewater and
+	// spray carry the crash.
+	static const float ShoreCurlAngle = 1.6;   // turn of the crest at full curl (rad): past vertical, so the lip hangs over the face
+	static const float ShoreCurlThrow = 0.45;  // how far the lip is thrown ahead of the face at full curl (wave heights)
 	static const float ShoreCurlPivot = 0.45;  // the pivot's height on the front face (share of the crest's)
 	/// How far behind the crest the turn runs out (wave heights): the top of the lip.
 	static const float ShoreCurlLipLength = 0.6;
 	/// Stages of the curl (ShoreBreakerStage): the lip turns over until it lands in the trough, the tube's roof falls onto
-	/// the water under it, and that water settles into the bore.
+	/// the water under it, and that water settles into the bore. The settling follows the impact closely: the fallen roof
+	/// lies ahead of the face it turned from, a fold of the surface about half the wave's height that the mesh draws as a
+	/// flat top over a wall, so it has merged into the bore (whose front runs out to where the jet landed) by 0.74.
 	static const float2 ShoreCurlOverturn = float2(0.44, 0.64);
-	static const float2 ShoreCurlImpact = float2(0.62, 0.70);
-	static const float2 ShoreCurlSettle = float2(0.68, 0.80);
-	/// The stages the curl is drawn over: faded in as the wave steepens, and out once the lip has settled into the bore.
-	static const float4 ShoreCurlWindow = float4(0.40, 0.46, 0.80, 0.84);
+	static const float2 ShoreCurlImpact = float2(0.60, 0.68);
+	static const float2 ShoreCurlSettle = float2(0.66, 0.78);
+	/// The stages the curl is drawn over: faded in as the wave steepens, and out once the tube has collapsed into the
+	/// bore, soon after the jet lands.
+	static const float4 ShoreCurlWindow = float4(0.40, 0.46, 0.82, 0.92);
 	/// The stages over which the wave turns into the bore (Evaluate in ShoreProfile.cpp).
 	static const float2 ShoreBoreRise = float2(0.58, 0.80);
-	/// The splash-up (Peregrine 1983; Bonmarin 1989): the jet drives the trough's water up ahead of the face as a
-	/// forward-leaning sheet, then a weaker second round before the bore takes over. Per round: x its first and y its last
-	/// stage, z how far ahead of the jet's landing it rises, w how far it travels as it flies (wave heights).
-	static const float4 ShoreSplashFirst = float4(0.63, 0.73, 0.0, 0.6);
-	static const float4 ShoreSplashSecond = float4(0.71, 0.80, 0.6, 0.4);
-	static const float2 ShoreSplashHeight = float2(0.7, 0.28);  // the rounds' peaks (wave heights, at full curl)
-	static const float2 ShoreSplashWidth = float2(0.3, 0.6);    // a round's width as it rises and as it lands (wave heights)
-	/// How far the sheet leans forward per its height. Much more and its front folds over itself at the peak.
-	static const float ShoreSplashLean = 0.4;
-	static const float ShoreSplashClumpLength = 2.0;  // the clumps it bursts up in along the crest (wave heights)
-
 	/// Smoothstep as ShoreProfile.cpp's: (x - a) / (b - a), clamped and eased.
 	float ShoreSmooth(float a, float b, float x)
 	{
@@ -470,23 +443,25 @@ namespace PBRWater
 		float thrown;      // how far the crest is thrown ahead now (units)
 		float impact;      // 0..1 the jet has landed: the roof falls onto the water under it
 		float settle;      // 0..1 the fallen roof has slid back to its own place in the bore
-		float3 splashA;    // the splash-up's first round: x where it stands along the travel, y its width, z its height (units)
-		float3 splashB;    // and its second
+		float landing;     // the phase the jet lands at: the splash-up's centre (ShoreSplash)
+		float splash;      // 0..1 the splash-up's rise and collapse now
 	};
+
+	/// The splash-up the landing jet drives (Peregrine 1983; Bonmarin 1989): the trough water it strikes is thrown up
+	/// about as high as the wave and outwards from the point of impact, then falls back within a quarter period.
+	static const float ShoreSplashHeight = 0.7;  // its rise at the peak (wave heights)
+	static const float ShoreSplashWidth = 0.5;   // its half-width (wave heights)
+	/// The outward spread (share of each point's distance from the impact) and forward carry (wave heights) of the water
+	/// it throws. Together their slope stays above -0.65 at full splash: below -1 the surface would fold over itself.
+	static const float ShoreSplashSpread = 0.4;
+	static const float ShoreSplashCarry = 0.25;
+	/// Its rise (the jet's impact) and collapse (stages).
+	static const float2 ShoreSplashCollapse = float2(0.70, 0.86);
 
 	/// The pivot's phase on the front face of `s`, where the whole wave stands ShoreCurlPivot of its crest high.
 	float ShoreCurlPivotPhase(ShoreShape s)
 	{
 		return s.crest - acos(2.0 * pow(ShoreCurlPivot, 1.0 / s.power) - 1.0) / Math::PI * s.front;
-	}
-
-	/// One round of the splash-up at stage `v` (ShoreSplashFirst / Second), thrown up from `landing` (units along the
-	/// travel): where it stands, its width and its height (units). It rises and falls as thrown water does, 4 t (1 - t).
-	float3 ShoreSplashRound(float v, float4 timing, float peak, float landing, float height, float amount)
-	{
-		float t = saturate((v - timing.x) / (timing.y - timing.x));
-		return float3(landing + (timing.z + timing.w * t) * height, lerp(ShoreSplashWidth.x, ShoreSplashWidth.y, t) * height,
-			peak * amount * 4.0 * t * (1.0 - t) * height);
 	}
 
 	/**
@@ -499,57 +474,50 @@ namespace PBRWater
 		f.shape = ShoreShapeAt(v, forwardScale);
 		f.pivot = ShoreCurlPivotPhase(f.shape);
 		f.pivotAt = ShoreCurlBackground(f.pivot, f.shape, lambda, height, forward);
+		// The crest pitches forward as soon as the wave breaks and is thrown into the trough.
 		float overturn = saturate((v - ShoreCurlOverturn.x) / (ShoreCurlOverturn.y - ShoreCurlOverturn.x));
-		float life = overturn * overturn;
+		float life = overturn * (1.5 - 0.5 * overturn);
 		float fullTurn = ShoreCurlAngle * min(amount, 1.0);
 		f.turn = fullTurn * life;
 		f.thrown = ShoreCurlThrow * amount * life * height;
 		f.impact = ShoreSmooth(ShoreCurlImpact.x, ShoreCurlImpact.y, v);
 		f.settle = ShoreSmooth(ShoreCurlSettle.x, ShoreCurlSettle.y, v);
-
-		// Where the jet's tip comes down: the crest fully turned and thrown, on the wave as it stands when the lip lands.
-		ShoreShape land = ShoreShapeAt(ShoreCurlOverturn.y, forwardScale);
-		float2 landPivot = ShoreCurlBackground(ShoreCurlPivotPhase(land), land, lambda, height, forward);
-		float2 d = ShoreCurlBackground(land.crest, land, lambda, height, forward) - landPivot;
-		float landing = landPivot.x + d.x * cos(fullTurn) + d.y * sin(fullTurn) + ShoreCurlThrow * amount * height;
-		f.splashA = ShoreSplashRound(v, ShoreSplashFirst, ShoreSplashHeight.x, landing, height, amount);
-		f.splashB = ShoreSplashRound(v, ShoreSplashSecond, ShoreSplashHeight.y, landing, height, amount);
+		// Where the lip's tip comes down: the crest turned all the way about the pivot and thrown ahead.
+		float2 d = ShoreCurlBackground(f.shape.crest, f.shape, lambda, height, forward) - f.pivotAt;
+		float tipAlong = f.pivotAt.x + d.x * cos(f.turn) + d.y * sin(f.turn) + f.thrown;
+		f.landing = -tipAlong / max(lambda, 1e-3);
+		f.splash = f.impact * (1.0 - ShoreSmooth(ShoreSplashCollapse.x, ShoreSplashCollapse.y, v)) * min(amount, 1.0);
 		return f;
 	}
 
-	/// The splash-up over the water at phase `x` that stands at `along` (units along the travel, ShoreCurlBackground x): x
-	/// along the travel, y up (units). The sheet leans forward: its top is thrown ahead of its foot.
-	float2 ShoreCurlSplash(float x, float along, ShoreCurlFrame f)
-	{
-		float a = (along - f.splashA.x) / max(f.splashA.y, 1e-3);
-		float b = (along - f.splashB.x) / max(f.splashB.y, 1e-3);
-		// Faded out ahead of phase 0, where the water belongs to the next wave.
-		float up = (f.splashA.z * exp(-a * a) + f.splashB.z * exp(-b * b)) * ShoreSmooth(0.0, 0.04, x);
-		return float2(ShoreSplashLean * up, up);
-	}
-
-	/// How big the splash-up is along the crest (0.4..1.4 of its mean): it bursts up in clumps a couple of wave heights
-	/// long, different for every wave.
-	float ShoreSplashClump(float2 absXY, float2 dir, float height, float index)
-	{
-		float along = dot(absXY, float2(-dir.y, dir.x)) / max(ShoreSplashClumpLength * height, 1.0);
-		return lerp(0.4, 1.4, ValueNoise(float2(along, index * 7.31)));
-	}
-
 	/**
-	 * The curl at phase `x`: how far the curled wave stands from ShoreCurlBackground's surface (units), x along the direction
-	 * of travel, y up, with the splash-up thrown where its jet lands (ShoreCurlSplash). Zero where neither reaches.
-	 * @param f       ShoreCurlSetup of the wave
-	 * @param lambda  the wavelength (units)
-	 * @param height  trough to crest (units)
-	 * @param forward the table's forward reach (units)
+	 * The splash-up's offset at phase `x` (units): x along the travel, y up. A raised, outward-thrown plume centred on the
+	 * jet's landing point, gone before the impact and after its collapse.
 	 */
-	float2 ShoreCurlLip(float x, ShoreCurlFrame f, float lambda, float height, float forward)
+	float2 ShoreSplash(float x, ShoreCurlFrame f, float lambda, float height)
 	{
-		// How much of the turn this point takes: none below the pivot, all of it at the crest (the lip's tip), running out
-		// behind it over the top of the lip.
-		float2 shape = ShoreCurlBackground(x, f.shape, lambda, height, forward);
-		float2 lip = ShoreCurlSplash(x, shape.x, f);
+		[branch] if (f.splash <= 0.0)
+			return 0.0;
+		float sigma = max(ShoreSplashWidth * height / max(lambda, 1e-3), 1e-4);
+		float u = (x - f.landing) / sigma;
+		float s = f.splash * exp(-u * u);
+		// The rest position runs -x lambda along the travel: water behind the impact is thrown back, ahead of it forward.
+		float along = -(x - f.landing) * lambda * ShoreSplashSpread * s + ShoreSplashCarry * height * s;
+		return float2(along, ShoreSplashHeight * height * s);
+	}
+
+	/// The white water of the splash-up at phase `x`, 0..1: over the plume and a little past it, from the impact on.
+	float ShoreSplashFoam(float x, ShoreCurlFrame f, float lambda, float height)
+	{
+		float sigma = max(1.5 * ShoreSplashWidth * height / max(lambda, 1e-3), 1e-4);
+		float u = (x - f.landing) / sigma;
+		return f.impact * (1.0 - f.settle) * exp(-u * u);
+	}
+
+	/// How much of the turn the water at phase `x` takes, 0..1: none below the pivot, rising to all of it at the crest,
+	/// the lip's tip, and running out behind it over the top of the lip.
+	float ShoreCurlShare(float x, ShoreCurlFrame f, float lambda, float height)
+	{
 		float g = 0.0;
 		if (x > f.shape.crest) {
 			float behind = (x - f.shape.crest) * lambda / max(ShoreCurlLipLength * height, 1e-3);
@@ -558,6 +526,35 @@ namespace PBRWater
 			float u = (x - f.pivot) / max(f.shape.crest - f.pivot, 1e-4);
 			g = u * u;
 		}
+		return g;
+	}
+
+	/**
+	 * ShoreCurlShare low-passed 1-4-6-4-1 over taps `e` apart (phase): the lip's tip is sharper than the vertices or pixels
+	 * can carry. The share is filtered, not the offset it makes, so each point stays on a turn of its own water: averaged
+	 * across the fold, the offsets of the face (none) and of the lip thrown ahead of it drew a straight wall from the
+	 * trough to the tip, in front of the tube.
+	 */
+	float ShoreCurlShareFiltered(float x, float e, ShoreCurlFrame f, float lambda, float height)
+	{
+		return 0.375 * ShoreCurlShare(x, f, lambda, height) + 0.25 * (ShoreCurlShare(x + e, f, lambda, height) + ShoreCurlShare(x - e, f, lambda, height)) +
+		       0.0625 * (ShoreCurlShare(x + 2.0 * e, f, lambda, height) + ShoreCurlShare(x - 2.0 * e, f, lambda, height));
+	}
+
+	/**
+	 * The curl at phase `x`: xy how far the curled wave stands from ShoreCurlBackground's surface (units), x along the
+	 * direction of travel, y up; z 0..1 how much of a thin overturned sheet the water here is (the lip, until its jet
+	 * lands), which the shading draws as translucent. Zero where the turn does not reach.
+	 * @param f       ShoreCurlSetup of the wave
+	 * @param lambda  the wavelength (units)
+	 * @param height  trough to crest (units)
+	 * @param forward the table's forward reach (units)
+	 * @param g       the share of the turn the water here takes (ShoreCurlShare, or ShoreCurlShareFiltered)
+	 */
+	float3 ShoreCurlLip(float x, ShoreCurlFrame f, float lambda, float height, float forward, float g)
+	{
+		float2 shape = ShoreCurlBackground(x, f.shape, lambda, height, forward);
+		float3 lip = 0.0;
 		[branch] if (g > 1e-3)
 		{
 			float t = f.turn * g;
@@ -568,37 +565,112 @@ namespace PBRWater
 			curled.x += f.thrown * g;
 			[branch] if (f.impact > 0.0)
 			{
-				// The landed tube's roof falls onto the water under it (found in two steps since the surface leans
-				// forward), then slides back under the surface to its own place in the bore.
+				// Once the jet has landed the tube's roof falls onto the water under it (the point of that surface
+				// below it, found by iteration since the surface leans forward) and stays where it landed, ahead of the
+				// face: drawn back along the surface to its own place it pulled the lip back into the wave. It merges
+				// into the bore as the curl's offset fades (settle).
 				float under = saturate(-curled.x / max(lambda, 1e-3));
-				[unroll] for (uint i = 0; i < 2; i++)
+				[unroll] for (uint i = 0; i < 8; i++)
 					under = saturate(under + (ShoreCurlBackground(under, f.shape, lambda, height, forward).x - curled.x) / max(lambda, 1e-3));
-				curled = lerp(curled, ShoreCurlBackground(lerp(under, x, f.settle), f.shape, lambda, height, forward), f.impact);
+				float2 landed = float2(curled.x, ShoreCurlBackground(under, f.shape, lambda, height, forward).y);
+				curled = lerp(curled, landed, f.impact);
+				curled = lerp(curled, shape, f.settle);
 			}
-			lip += curled - shape;
+			// Thin where the water has turned over by more than about 30 degrees; aerated white water once the jet lands.
+			lip = float3(curled - shape, saturate(2.0 * t) * (1.0 - f.impact));
 		}
+		// The splash-up the jet drives where it lands, ahead of the turned water.
+		lip.xy += ShoreSplash(x, f, lambda, height);
 		return lip;
+	}
+
+	/// Segments the arc-length map (ShoreArcPhase) measures the curled wave over.
+	static const uint ShoreArcSegments = 16;
+
+	/**
+	 * The phases the vertices at rest phases `x` (this frame's and last frame's) draw, and the map's slope at each
+	 * (`slope`, d mapped / d x): the curled wave reparametrised by its arc length. The curl turns a few centimetres of
+	 * rest water at the crest into a metre of lip, so vertices evenly spaced at rest (the grid) land tens of centimetres
+	 * apart on the lip and draw it as facets, while the trough before it has vertices to spare. Between the trough ahead
+	 * of the pivot and the lip's end the map moves each vertex along the same surface (ShoreCurlBackground plus `curl`
+	 * times ShoreCurlLip, measured over ShoreArcSegments chords) so they fall evenly along it, piecewise linearly in its
+	 * cumulative length; elsewhere, and as `curl` fades, it is the identity. A reparametrisation only: the surface is
+	 * unchanged, so the profile, the lip, the foam and last frame's position all go through it (ShoreWaveShape), and the
+	 * normals cancel its slope.
+	 */
+	float2 ShoreArcPhase(float2 x, ShoreCurlFrame f, float lambda, float height, float forward, float curl, out float2 slope)
+	{
+		slope = 1.0;
+		float a = saturate(f.pivot - 0.5 * (f.shape.crest - f.pivot) - 0.02);
+		float b = saturate(f.shape.crest + 3.0 * ShoreCurlLipLength * height / max(lambda, 1e-3) + 0.05);
+		bool2 inside = x > a && x < b;
+		[branch] if (curl <= 0.0 || !any(inside) || b - a < 1e-4)
+			return x;
+		float step = (b - a) / ShoreArcSegments;
+		float lengths[ShoreArcSegments];
+		float total = 0.0;
+		float2 last = ShoreCurlBackground(a, f.shape, lambda, height, forward) + curl * ShoreCurlLip(a, f, lambda, height, forward, ShoreCurlShare(a, f, lambda, height)).xy;
+		[loop] for (uint k = 0; k < ShoreArcSegments; k++)
+		{
+			float xk = a + (k + 1) * step;
+			float2 at = ShoreCurlBackground(xk, f.shape, lambda, height, forward) + curl * ShoreCurlLip(xk, f, lambda, height, forward, ShoreCurlShare(xk, f, lambda, height)).xy;
+			lengths[k] = length(at - last);
+			total += lengths[k];
+			last = at;
+		}
+		// Each chord plus twice the mean one: no stretch keeps less than two thirds of its rest vertices (the map's slope
+		// stays under 1.5) while the lip still gains several times its share. Squeezed harder, the face before and under
+		// the lip fell between rows that step across it on the grid's diagonal, and the lip's landing drew as teeth.
+		float floorLength = 2.0 * max(total / ShoreArcSegments, 0.1 * step * lambda);
+		[unroll] for (uint m = 0; m < ShoreArcSegments; m++)
+			lengths[m] += floorLength;
+		total += floorLength * ShoreArcSegments;
+		float2 target = saturate((x - a) / (b - a)) * total;
+		float2 mapped = x;
+		float2 mappedSlope = 1.0;
+		float covered = 0.0;
+		[loop] for (uint j = 0; j < ShoreArcSegments; j++)
+		{
+			bool final = j == ShoreArcSegments - 1;
+			bool2 here = target >= covered && (target < covered + lengths[j] || final);
+			float2 at = a + (j + saturate((target - covered) / lengths[j])) * step;
+			mapped = here ? at : mapped;
+			mappedSlope = here ? step / lengths[j] * total / (b - a) : mappedSlope;
+			covered += lengths[j];
+		}
+		// Blended in with the curl, so the map never switches on at once.
+		slope = inside ? lerp(1.0, mappedSlope, curl) : 1.0;
+		return inside ? lerp(x, mapped, curl) : x;
 	}
 
 	/**
 	 * The projected grid's spacing (units) at camera-relative `positionWS` on its plane, or 1e6 where the draw is no grid's
-	 * (Tess0.x: 3 the deferred surface, 6 and 7 a grid's cells and patches). A cell is Grid Cell Size (Tess0.y) pixels on
-	 * screen, stretched along the view by the grazing angle (ProjectedGridCS Evaluate takes the longer side). Where a
-	 * breaker needs more than a cell gives, the cell is a patch Tess0.z cells across (ProjectedGridCS FlagCS, the same
-	 * test), from lipLength / 50 (where a coarse cell's curl starts to fade, ShoreCurlWeight) so the curl's strength is
-	 * continuous across the threshold. A function of the position and the frame only, so vertices and pixels agree.
+	 * (Tess0.x: 3 the deferred surface, which shades only the grids, 6 a grid's cells). A cell is Grid Cell Size (Tess0.y)
+	 * pixels on screen where the grid is even: across the view that is its width at this distance, along it the width
+	 * stretched by the grazing angle (ProjectedGridCS Evaluate takes the longer side). The warp spreads the cells by where
+	 * the waves move: the first grid's density over its rectangle (GridDensity, Proj2) shrinks them where they are denser.
+	 * A function of the position and the frame only, so the grid's vertices and the pixels agree on it.
+	 * @param maxDensity the most of the warp's density counted (the density is a coarse map, a frame old)
 	 */
-	float GridSpacing(float3 positionWS)
+	float GridSpacing(float3 positionWS, float maxDensity = 1e6)
 	{
 		float spacing = 1e6;
 		[branch] if (abs(Tess0.x - 3.0) < 0.5 || Tess0.x > 5.5)
 		{
 			float distance = max(length(positionWS), 1.0);
 			float across = Tess0.y * distance / max(Tess0.w, 1e-3);
-			spacing = across / max(abs(positionWS.z) / distance, 0.01);
-			float lip = max(Shore3.w, UnitsPerMetre) / 25.0;
-			if (Tess0.z > 1.5 && spacing > 0.5 * lip && spacing < 2.0 * Tess0.z * lip)
-				spacing /= Tess0.z;
+			float along = across / max(abs(positionWS.z) / distance, 0.01);
+			float2 density = 1.0;
+			float4 clip = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
+			float2 uv = (clip.xy / max(clip.w, 1e-6) - Proj2.xz) / max(Proj2.yw - Proj2.xz, 1e-6);
+			[branch] if (clip.w > 0.0 && Proj2.y > Proj2.x && all(uv >= 0.0) && all(uv <= 1.0))
+			{
+				// The density's texels sit at the warp's points, the rectangle's corners at the outer texels' centres.
+				float2 points;
+				GridDensity.GetDimensions(points.x, points.y);
+				density = clamp(GridDensity.SampleLevel(LinearClampSampler, (uv * (points - 1.0) + 0.5) / points, 0), 0.05, maxDensity);
+			}
+			spacing = max(across / density.x, along / density.y);
 		}
 		return spacing;
 	}
@@ -610,13 +682,13 @@ namespace PBRWater
 	}
 
 	/**
-	 * Where a wave of `wavelength` (units) at stage `stage` takes the curl's shape at camera-relative `positionWS` on a
+	 * Where a wave of height `height` (units) at stage `stage` takes the curl's shape at camera-relative `positionWS` on a
 	 * beach of surf similarity `iribarren`. Returns the share of the curl (ShoreCurlLip) over the table's shape (0..1)
-	 * and sets `amount` to the curl's strength (Shore3.z at most). Weaker plungers and coarser meshes get a weaker curl,
-	 * not a partial blend of the full one; the share only fades the lip in and out at the stage window's ends and where
-	 * the mesh first resolves the face.
+	 * and sets `amount` to the curl's strength (Shore3.z at most). Weaker plungers and meshes too coarse for the lip
+	 * get a weaker curl, not a partial blend of the full one; the share only fades the lip in and out at the stage
+	 * window's ends.
 	 */
-	float ShoreCurlWeight(float3 positionWS, float wavelength, float stage, float iribarren, out float amount)
+	float ShoreCurlWeight(float3 positionWS, float height, float stage, float iribarren, out float amount)
 	{
 		float weight = 0.0;
 		amount = 0.0;
@@ -624,14 +696,15 @@ namespace PBRWater
 		{
 			// Only plungers curl (Battjes 1974); a wave that plunges at all throws its lip all the way over.
 			float plunging = ShoreBreakerPlunging(iribarren);
-			// The lip needs a few dozen vertices across its wave, measured against the deep-water wavelength (Shore3.w) so a
-			// wave keeps its curl all the way in. The grid refines its cells by the same length (GridSpacing).
-			float lipLength = max(wavelength, Shore3.w);
-			float spacing = GridSpacing(positionWS);
-			amount = Shore3.z * smoothstep(0.0, 0.3, plunging) * smoothstep(lipLength / 25.0, lipLength / 50.0, spacing);
+			// The lip (ShoreCurlLip: its tip runs out over ShoreCurlLipLength of the wave's height) needs some eight vertices
+			// across it: coarser, the rows catch its tip at different phases from vertex to vertex and draw the crest as
+			// teeth. Further out the face and the whitewater carry the breaker. GridSpacing credits the warp only where it
+			// makes the cells coarser: its density map is coarse and would claim fine cells where they are still being refined.
+			float lipSize = ShoreCurlLipLength * height;
+			float spacing = GridSpacing(positionWS, 1.0);
+			amount = Shore3.z * smoothstep(0.0, 0.3, plunging) * smoothstep(lipSize / 4.0, lipSize / 8.0, spacing);
 			if (amount > 0.0)
-				weight = smoothstep(lipLength / 12.0, lipLength / 25.0, spacing) * smoothstep(ShoreCurlWindow.x, ShoreCurlWindow.y, stage) *
-				         (1.0 - smoothstep(ShoreCurlWindow.z, ShoreCurlWindow.w, stage));
+				weight = smoothstep(ShoreCurlWindow.x, ShoreCurlWindow.y, stage) * (1.0 - smoothstep(ShoreCurlWindow.z, ShoreCurlWindow.w, stage));
 		}
 		return weight;
 	}
@@ -665,19 +738,19 @@ namespace PBRWater
 		float seaHold;       // 0..1 the sea is held over a bed below the still water (SeaFloorHold): none where the simulation alone is the water
 	};
 
-	static const float ShoreRollerLumps = 0.12;  // the roller's churning lumps, in wave heights at full aeration
-
 	/**
-	 * Air in the breaking wave at phase `x` and stage `v`, 0..1, behind `front` (the foot of the front face). Clear before
-	 * the jet lands; then the collapsing tube and the splash-up turn the crushed region opaque (void fractions to 0.6 and
-	 * 0.35: Na et al. 2016; Lubin et al. 2011), becoming the roller on the bore's front.
+	 * Air in the breaking wave at phase `x` and stage `v`, 0..1, behind `front` (the foot of the front face). Clear
+	 * before the jet lands (white only at the lip's crown, the profile's foam); then the collapsing tube and the
+	 * splash-up it drives turn the crushed region opaque (void fractions to 0.6 and 0.35: Na et al. 2016; Lubin et al. 2011).
+	 * That becomes the roller on the bore's front, thinning behind it and weakening as the bore runs into the shallows.
 	 */
-	float ShoreAeration(float x, float v, float front)
+	float ShoreAeration(float x, float v, float front, float tent)
 	{
-		// Behind the front: the whole crushed tube at first, a roller a wave height long once the bore has formed.
-		float impact = ShoreSmooth(0.60, 0.68, v);
-		float tail = lerp(0.28, 0.08, ShoreSmooth(0.70, 0.88, v));
-		float ahead = ShoreSmooth(front - 0.04, front, x);
+		// Behind the front: the whole crushed tube at first (to about the old crest), a roller a wave height long once
+		// the bore has formed.
+		float impact = ShoreSmooth(0.58, 0.64, v);
+		float tail = lerp(0.34, 0.10, ShoreSmooth(0.72, 0.95, v));
+		float ahead = ShoreSmooth(front - 0.04 - tent, front + tent, x);
 		float behind = x <= front ? 1.0 : exp(-(x - front) / tail);
 		float roller = ahead * behind * (1.0 - ShoreSmooth(0.82, 1.0, x));
 		return impact * roller * (1.0 - 0.5 * ShoreSmooth(0.88, 1.0, v));
@@ -689,22 +762,11 @@ namespace PBRWater
 	 */
 	float ShoreClearFace(float x, float v)
 	{
-		float window = ShoreSmooth(0.38, 0.46, v) * (1.0 - ShoreSmooth(0.64, 0.72, v));
-		// Counted from the foot of the front face, so the flat water ahead keeps its foam.
+		float window = ShoreSmooth(0.38, 0.46, v) * (1.0 - ShoreSmooth(0.62, 0.67, v));
+		// Counted from the foot of the front face, so the flat water in front of the plunger keeps its foam.
 		ShoreShape shape = ShoreShapeAt(v, 1.0);
 		float foot = shape.crest - shape.front;
 		return window * ShoreSmooth(foot - 0.02, foot + 0.3 * shape.front, x) * (1.0 - ShoreSmooth(shape.crest + 0.04, shape.crest + 0.12, x));
-	}
-
-	/**
-	 * The roller's churning lumps at `q` (the position in lump lengths), boiling at `clock`: x the height (-0.5..0.5),
-	 * yz its gradient in lump lengths.
-	 */
-	float3 ShoreRollerChurn(float2 q, float clock)
-	{
-		float3 a = ValueNoiseGrad(q + float2(0.31, -0.17) * clock);
-		float3 b = ValueNoiseGrad(q * 2.1 + float2(-0.23, 0.29) * clock + 5.3);
-		return float3(0.65 * (a.x - 0.5) + 0.35 * (b.x - 0.5), 0.65 * a.yz + 0.35 * 2.1 * b.yz);
 	}
 
 	/**
@@ -717,8 +779,29 @@ namespace PBRWater
 	void ShoreWaveShape(inout ShoreTrain o, float3 positionWS, float2 absXY, float2 coast, WaveContext ctx, ShoreWave wave, float height, float gate, float w, float scale, bool previous, bool shading)
 	{
 		float tent = ShoreTentStep(scale, wave.wavelength);
-		float4 shape = ShoreProfileFiltered(wave.phase, wave.stage, tent);
-		float forward = min(wave.wavelength, ShoreForwardHeights * height);
+		// The reach from the wave's own height (set by the depth under its crest, smooth along it), not `height`, which a
+		// broken wave takes from the depth under each point (ShoreWaves): over rocks and ledges that changes within a few
+		// metres, and the forward push followed it, folding the mesh into shards where the bore forms. As the CPU's.
+		float forward = min(wave.wavelength, ShoreForwardHeights * wave.height * UnitsPerMetre);
+		// The profile's second slice at this stage: z the scale of its forward displacement (the curl), w its steepest stretch.
+		float4 stageRow = ShoreProfileAt(0.0, wave.stage, 1.0);
+		// The crest's forward lean must never carry one part of the surface past the water ahead of it: the surface would
+		// fold over itself (the profile reaches ~3 times past that as the wave breaks), and the mesh draws the fold as shards.
+		// Only the curl (ShoreCurlLip, a separate offset) turns the water over. Held to foldLimit of the distance along the
+		// travel by the stage's steepest stretch (the table's slice 1 w), one reach for the whole wave: a reach cut by the
+		// stretch at each point would itself change across the wave and fold it where the cut changes fastest. A bore's
+		// roller front stands at about 30 degrees (Svendsen 1984), the profile's ramp: the whole wave's limit would squeeze
+		// it into a ~55 degree wall that the foam streaks down, so the limit drops to a tenth as the bore forms.
+		{
+			float foldLimit = lerp(0.6, 0.1, ShoreSmooth(ShoreBoreRise.x, ShoreBoreRise.y, wave.stage));
+			float perUnit = stageRow.w * forward / max(wave.wavelength, 1e-3);
+			forward *= min(1.0, foldLimit / max(perUnit, 1e-4));
+		}
+		// Across the travel too: carried `forward` along a direction that turns, the surface folds once forward * turn
+		// reaches 1, a crease through the curl where fronts from two shores meet. Held under half the inverse of the turn,
+		// eased in so the lean follows the (smoothed) turn smoothly. Mirrors PBRWaterModel's ShoreTrain.
+		float turnLean = 2.0 * forward * ctx.shore.turn;
+		forward *= rsqrt(1.0 + turnLean * turnLean);
 		float2 dir = ctx.shore.direction;
 		float omega = max(Shore4.x, 1e-3);
 
@@ -729,83 +812,110 @@ namespace PBRWater
 		float localLimit = ShoreBreakerLimit * localDepth;
 		float meanLevel = min(localShoaled, localLimit) * lerp(0.5, 0.22, saturate(2.0 * localShoaled / (localShoaled + localLimit))) * UnitsPerMetre;
 
-		// Along the travel and up (units), with their rates of change in phase.
-		float along = shape.x * forward;
-		float up = shape.y * height;
-		float dAlong = shape.z * forward;
-		float dUp = shape.w * height;
-
-		float lastPhase = wave.phase;
+		float restPhase = wave.phase;
+		float lastRest = wave.phase;
 		if (previous) {
-			float cycles = ShorePhase(ctx.shore, coast, Shore2.y) / Math::TAU;
-			lastPhase = cycles - floor(cycles);
+			float whole;
+			float cycles = ShoreCycles(ctx.shore, coast, Shore2.y, whole);
+			lastRest = cycles - floor(cycles);
 		}
 
-		// The curl: the lip's offset from the table's surface and its rates of change (central differences). The tip is
-		// low-passed as the shape is (ShoreTentStep), its taps the differences' own.
+		// Each wave breaks in its own sections along its crest: some plunge and curl, some spill, a different pattern for
+		// every wave, so the peel runs along the crest (a plunging section about one to two wavelengths long). Without it
+		// a whole crest across a cove curls as one wall. Laid out along the coast (the waterline each ray runs to), as the
+		// wave heights are (ShoreSet): constant along a ray, smooth along a crest even where the rays fan out round an islet
+		// (a position projected on the turning direction would jump by noise cells between neighbouring vertices there).
+		// Scaled by the deep-water wavelength (about one and a half breaking ones), a constant: the coast point is a world
+		// position ~1e5 units out, and over the local wavelength, which changes with the depth from vertex to vertex, the
+		// noise moved by most of a cell between neighbours and each vertex curled or not on its own (a sawtooth lip).
+		float peel = ValueNoise(coast / max(Shore3.w, 1.0) + wave.index * float2(3.71, 1.93));
+		float iribarren = ShoreBreakerIribarren(ctx) * lerp(0.6, 1.8, peel);
+		// The lip is the wave's, thrown before it lands: sized from its own height, not `height`, which the bore takes from
+		// the depth under each point and which over rocks changes from vertex to vertex.
+		float lipHeight = wave.height * UnitsPerMetre;
+		float curlAmount;
+		float curl = ShoreCurlWeight(positionWS, lipHeight, wave.stage, iribarren, curlAmount);
+		curlAmount *= smoothstep(0.3, 0.55, peel) * lerp(0.8, 1.3, Hash12(float2(wave.index, 5.9)));
+		curl *= smoothstep(0.3, 0.55, peel);
+		// A lip only curls over water deeper than itself (breaking depth ~1.3 H, McCowan): where the bed rises to the
+		// surface (a rock, a reef's edge) the train's gate drops to zero within 10 cm of the waterline while the lip still
+		// throws its vertices metres forward, and the triangles across stretch into shards. Faded in over one to two lip
+		// heights of depth, the lip's offset changes as slowly as the bed rises.
+		float lipDepth = smoothstep(1.0, 2.0, ctx.depth / max(lipHeight, 1e-3));
+		curl *= lipDepth;
+		curlAmount *= lipDepth;
+
+		// Where the wave curls, the vertices are spread evenly along the curled surface (ShoreArcPhase): every term below
+		// reads the mapped phase, with its slope `arcSlope` on the filters' widths and the rates of change.
+		ShoreCurlFrame frame = (ShoreCurlFrame)0;
+		float phase = restPhase;
+		float lastPhase = lastRest;
+		float arcSlope = 1.0;
+		float lastArcSlope = 1.0;
+		[branch] if (curl > 0.0)
+		{
+			frame = ShoreCurlSetup(wave.stage, wave.wavelength, lipHeight, forward, stageRow.z, curlAmount);
+			float2 slopes;
+			float2 mapped = ShoreArcPhase(float2(restPhase, lastRest), frame, wave.wavelength, lipHeight, forward, curl, slopes);
+			phase = mapped.x;
+			lastPhase = mapped.y;
+			arcSlope = slopes.x;
+			lastArcSlope = slopes.y;
+		}
+		float4 shape = ShoreProfileFiltered(phase, wave.stage, tent * arcSlope);
+
+		// Along the travel and up (units), and their rates of change with the rest phase. The map draws the point at
+		// `phase` for the vertex resting at `restPhase`, so the along offset also carries the rest positions' difference.
+		float along = shape.x * forward - (phase - restPhase) * wave.wavelength;
+		float up = shape.y * height;
+		float dAlong = shape.z * forward * arcSlope - (arcSlope - 1.0) * wave.wavelength;
+		float dUp = shape.w * height * arcSlope;
+
+		// The curl: the lip's offset from the table's surface, and its rates of change (central differences: they carry the
+		// surface around the lip and under it). The lip's tip is sharper than the vertices or pixels can carry: its turn is
+		// low-passed as the shape is (ShoreTentStep, ShoreCurlShareFiltered), its taps the differences' own.
 		float2 lip = 0.0;
 		float2 dLip = 0.0;
 		float2 lastLip = 0.0;
-		float curlAmount;
-		float curl = ShoreCurlWeight(positionWS, wave.wavelength, wave.stage, ShoreBreakerIribarren(ctx), curlAmount);
-		bool splashing = Shore3.z > 0.0 && wave.stage > ShoreSplashFirst.x && wave.stage < ShoreSplashSecond.y;
-		// The profile's second slice: x the foam (shading), z the scale of this stage's forward displacement (the curl).
+		// The profile's second slice: x the foam (shading).
 		float4 profileFoam = 0.0;
-		[branch] if (shading || curl > 0.0 || splashing)
-			profileFoam = ShoreProfileAt(wave.phase, wave.stage, 1.0);
+		float foamTent = tent * arcSlope;
+		[branch] if (shading)
+			profileFoam = foamTent > 0.0 ? 0.5 * ShoreProfileAt(phase, wave.stage, 1.0) + 0.25 * (ShoreProfileAt(phase + foamTent, wave.stage, 1.0) + ShoreProfileAt(phase - foamTent, wave.stage, 1.0)) : ShoreProfileAt(phase, wave.stage, 1.0);
 		[branch] if (curl > 0.0)
 		{
-			float e = max(1.0 / 512.0, ctx.lipSpacing >= 0.0 ? ShoreTentStep(ctx.lipSpacing, wave.wavelength) : tent);
-			ShoreCurlFrame frame = ShoreCurlSetup(wave.stage, wave.wavelength, height, forward, profileFoam.z, curlAmount);
-			float clump = ShoreSplashClump(absXY, dir, height, wave.index);
-			frame.splashA.z *= clump;
-			frame.splashB.z *= clump;
-			float2 c0 = ShoreCurlLip(wave.phase, frame, wave.wavelength, height, forward);
-			float2 cA = ShoreCurlLip(wave.phase + e, frame, wave.wavelength, height, forward);
-			float2 cB = ShoreCurlLip(wave.phase - e, frame, wave.wavelength, height, forward);
-			lip = curl * (0.25 * (cA + cB) + 0.5 * c0);
-			dLip = curl * (cA - cB) / (2.0 * e);
+			float e = max(1.0 / 512.0, tent) * arcSlope;
+			float3 c0 = ShoreCurlLip(phase, frame, wave.wavelength, lipHeight, forward, ShoreCurlShareFiltered(phase, e, frame, wave.wavelength, lipHeight));
+			float3 cA = ShoreCurlLip(phase + e, frame, wave.wavelength, lipHeight, forward, ShoreCurlShareFiltered(phase + e, e, frame, wave.wavelength, lipHeight));
+			float3 cB = ShoreCurlLip(phase - e, frame, wave.wavelength, lipHeight, forward, ShoreCurlShareFiltered(phase - e, e, frame, wave.wavelength, lipHeight));
+			lip = curl * c0.xy;
+			dLip = curl * (cA.xy - cB.xy) / (2.0 * e) * arcSlope;
 			if (previous) {
-				float2 l0 = ShoreCurlLip(lastPhase, frame, wave.wavelength, height, forward);
-				float2 lA = ShoreCurlLip(lastPhase + e, frame, wave.wavelength, height, forward);
-				float2 lB = ShoreCurlLip(lastPhase - e, frame, wave.wavelength, height, forward);
-				lastLip = curl * (0.25 * (lA + lB) + 0.5 * l0);
+				float el = max(1.0 / 512.0, tent) * lastArcSlope;
+				lastLip = curl * ShoreCurlLip(lastPhase, frame, wave.wavelength, lipHeight, forward, ShoreCurlShareFiltered(lastPhase, el, frame, wave.wavelength, lipHeight)).xy;
 			}
-			o.curl = curl * w;
-		}
-		// The undular bore's whelps ride on the profile; ones shorter than `scale` fade out.
-		float whelpAmplitude = wave.whelp * UnitsPerMetre * ShoreScaleFade(Math::TAU / wave.whelpLength, scale);
-		[branch] if (whelpAmplitude > 0.0)
-		{
-			float2 whelps = ShoreWhelps(wave.phase, wave.stage, whelpAmplitude, wave.wavelength, wave.whelpLength);
-			up += whelps.x;
-			dUp += whelps.y;
+			// Only the overturned sheet itself is the thin lip the shading draws through; the rest of the wave is whole.
+			o.curl = curl * c0.z * w;
 		}
 		o.bore = smoothstep(0.70, 0.85, wave.stage) * gate;
 		o.crest = (height - meanLevel) * w;
 
-		// The splash-up is white water and throws spray (ShoreFoamCS, SprayEmitCS) also where the mesh is too coarse to raise
-		// it, so it uses the jet's strength without the curl's mesh fade.
-		float splashWhite = 0.0;
-		[branch] if (splashing)
-		{
-			float jet = Shore3.z * smoothstep(0.0, 0.3, ShoreBreakerPlunging(ShoreBreakerIribarren(ctx)));
-			ShoreCurlFrame splash = ShoreCurlSetup(wave.stage, wave.wavelength, height, forward, profileFoam.z, jet);
-			float up = ShoreCurlSplash(wave.phase, ShoreCurlBackground(wave.phase, splash.shape, wave.wavelength, height, forward).x, splash).y;
-			splashWhite = saturate(up * ShoreSplashClump(absXY, dir, height, wave.index) / max(0.1 * height, 1e-3));
-		}
-
 		// The churned water starts at the foot of the front face, where the lip came down and the splash-up rises.
 		ShoreShape hump = ShoreShapeAt(wave.stage, 1.0);
-		float aeration = max(ShoreAeration(wave.phase, wave.stage, hump.crest - 0.5 * hump.front), splashWhite) * BreakerStrength(ctx);
+		float aeration = ShoreAeration(phase, wave.stage, hump.crest - 0.5 * hump.front, tent * arcSlope);
+		// A plunger's splash-up is churned white water from the impact on.
+		[branch] if (curl > 0.0)
+			aeration = max(aeration, curl * ShoreSplashFoam(phase, frame, wave.wavelength, lipHeight));
+		aeration *= BreakerStrength(ctx);
 		o.aeration = aeration * gate;
-		o.impact = ShoreSmooth(0.60, 0.68, wave.stage) * gate;
-		o.clearFace = ShoreClearFace(wave.phase, wave.stage) * gate;
-		// Whatever the spacing: the projected grid refines the cells where this is set (ProjectedGridCS FlagCS), over the
-		// part of the wave the lip and splash reach, up to a few lip lengths behind the crest.
-		bool curlStages = ShoreCurlStages(wave.stage);
-		float lipEnd = ShoreCrestPhase(wave.stage) + 3.0 * ShoreCurlLipLength * height / max(wave.wavelength, 1e-3) + 0.05;
-		o.curlNeed = curlStages && wave.phase < lipEnd && ShoreBreakerPlunging(ShoreBreakerIribarren(ctx)) > 0.0 ? gate : 0.0;
+		o.impact = ShoreSmooth(0.58, 0.66, wave.stage) * gate;
+		o.clearFace = ShoreClearFace(phase, wave.stage) * gate;
+		// Whatever the spacing: the projected grid refines the cells where this is set (ProjectedGridCS FlagCS). Only over
+		// the part of the wave the lip reaches: from the trough ahead, where the jet lands, to a few lip
+		// lengths behind the crest (ShoreCurlLip's turn runs out there).
+		bool curlStages = Shore3.z > 0.0 && wave.stage > ShoreCurlWindow.x && wave.stage < ShoreCurlWindow.w;
+		float lipEnd = ShoreCrestPhase(wave.stage) + 3.0 * ShoreCurlLipLength * lipHeight / max(wave.wavelength, 1e-3) + 0.05;
+		o.curlNeed = curlStages && wave.phase < lipEnd && ShoreBreakerPlunging(iribarren) > 0.0 && peel > 0.3 ? gate : 0.0;
 
 		o.displacement = float3(dir * along, up - meanLevel) * w;
 		o.lip = float3(dir * lip.x, lip.y) * w;
@@ -814,18 +924,6 @@ namespace PBRWater
 		o.slope = (dUp * w) * gradPhase;
 		o.lipSlope = (dLip.y * w) * gradPhase;
 
-		// The roller churns in lumps about half a wave height across; ones shorter than `scale` fade out.
-		float lumpLength = max(0.6 * height, 8.0);
-		float lumps = ShoreRollerLumps * height * aeration * ShoreScaleFade(Math::TAU / lumpLength, scale);
-		[branch] if (lumps > 0.0)
-		{
-			float2 q = absXY / lumpLength;
-			float3 churn = ShoreRollerChurn(q, Shore2.x);
-			o.displacement.z += lumps * churn.x * w;
-			o.slope += (lumps * w / lumpLength) * churn.yz;
-			if (previous)
-				o.previousDisplacement.z += lumps * ShoreRollerChurn(q, Shore2.y).x * w;
-		}
 		float3 stretch = float3(dir.x * gradPhase.x, dir.y * gradPhase.y, dir.x * gradPhase.y);
 		o.compression = stretch * (dAlong * w);
 		o.lipCompression = stretch * (dLip.x * w);
@@ -833,9 +931,8 @@ namespace PBRWater
 		if (shading)
 			o.foam = profileFoam.x * gate * BreakerStrength(ctx);
 		if (previous) {
-			float4 last = ShoreProfileFiltered(lastPhase, wave.stage, tent);
-			float2 lastShape = float2(last.x * forward, last.y * height);
-			lastShape.y += ShoreWhelps(lastPhase, wave.stage, whelpAmplitude, wave.wavelength, wave.whelpLength).x;
+			float4 last = ShoreProfileFiltered(lastPhase, wave.stage, tent * lastArcSlope);
+			float2 lastShape = float2(last.x * forward - (lastPhase - lastRest) * wave.wavelength, last.y * height);
 			o.previousDisplacement += float3(dir * lastShape.x, lastShape.y - meanLevel) * w;
 			o.previousLip = float3(dir * lastLip.x, lastLip.y) * w;
 		}
@@ -858,8 +955,8 @@ namespace PBRWater
 		[branch] if (gate > 0.0)
 		{
 			float omega = max(Shore4.x, 1e-3);
-			float k = omega * max(ctx.shore.slowness, 1e-6);
-			float fade = ShoreScaleFade(k, scale);
+			float k = omega * max(ctx.shore.slowness, omega / GravityMetres * MetresPerUnit);
+			float fade = smoothstep(Math::PI, 0.5 * Math::PI, k * scale);
 			[branch] if (fade <= 0.0)
 			{
 				// Too short for the mesh or pixel: only the slope variance, from the sea's height shoaled to the depth here.
@@ -867,21 +964,24 @@ namespace PBRWater
 				float approx = min(ShoreDeepHeight(ctx) * ShoalingCoefficient(omega, localDepth), ShoreBreakerLimit * localDepth) * UnitsPerMetre;
 				float a = 0.5 * approx;
 				o.slopeVariance = gate * gate * 0.5 * a * a * k * k;
-				return o;
 			}
-			float2 absXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
-			float2 coast = CoastPoint(absXY, ctx.shore);
-			ShoreWave wave = ShoreWaveAt(absXY, coast, ctx, Shore2.x);
-			float w = gate * fade;
-			float height = wave.height * UnitsPerMetre;
-			// In the inner surf a broken wave's height saturates at 0.4 to 0.6 of the local depth (Thornton and Guza 1983),
-			// keeping a low front to the waterline (ShoreBoreFloor).
-			float saturated = max(ShoreSaturatedShare(ctx.shore.slope) * max(ctx.depth, 0.0), ShoreBoreFloor) / ShoreBoreCrest;
-			height = lerp(height, min(height, saturated), smoothstep(ShoreBoreRise.x, ShoreBoreRise.y, wave.stage));
-			float amplitudeUnits = 0.5 * height;
-			o.slopeVariance = (1.0 - fade * fade) * gate * gate * 0.5 * amplitudeUnits * amplitudeUnits * k * k;
-			[branch] if (w > 0.0)
-				ShoreWaveShape(o, positionWS, absXY, coast, ctx, wave, height, gate, w, scale, previous, shading);
+			else
+			{
+				float2 absXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
+				float2 coast = CoastPoint(absXY, ctx.shore);
+				ShoreWave wave = ShoreWaveAt(absXY, coast, ctx, Shore2.x);
+				float w = gate * fade;
+				float height = wave.height * UnitsPerMetre;
+				// A broken wave answers to the water it is in: in the inner surf its height saturates at 0.4 to 0.6 of the
+				// local depth (Thornton and Guza 1983), not the depth under its crest further out. Down to the waterline it
+				// keeps a low front (ShoreBoreFloor).
+				float saturated = max(ShoreSaturatedShare(ctx.shore.slope) * max(ctx.depth, 0.0), ShoreBoreFloor) / ShoreBoreCrest;
+				height = lerp(height, min(height, saturated), smoothstep(ShoreBoreRise.x, ShoreBoreRise.y, wave.stage));
+				float amplitudeUnits = 0.5 * height;
+				o.slopeVariance = (1.0 - fade * fade) * gate * gate * 0.5 * amplitudeUnits * amplitudeUnits * k * k;
+				[branch] if (w > 0.0)
+					ShoreWaveShape(o, positionWS, absXY, coast, ctx, wave, height, gate, w, scale, previous, shading);
+			}
 		}
 		return o;
 	}

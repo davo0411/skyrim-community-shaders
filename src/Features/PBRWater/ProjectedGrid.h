@@ -11,29 +11,30 @@
 struct CellLevels;
 
 /**
- * @brief The projected grids: per water level on screen (the sea's, each lake's), one mesh laid out evenly on the
- *   screen
- * and cast onto the level's plane, drawn in place of every water mesh at that level (the loaded cells' and Unified
- * Water's far tiles).
+ * @brief The projected grids: per water level on screen (the sea's, each lake's), one mesh over the screen cast onto the
+ * level's plane, drawn in place of every water mesh at that level (the loaded cells' and Unified Water's far tiles).
  *
- * One mesh over the whole plane has no border with the far tiles, so the waves reach as far as the water is seen, with
- * as many triangles near the camera as far away, each a few pixels across. The vertices are evaluated once a frame
- * (ProjectedGridCS.hlsl), filtered to the grid's spacing at each one so the waves they carry do not swim as the grid
- * slides over the water; where a breaker needs more than a cell gives, the cell is drawn as a patch of Subdivision^2
- * cells stitched to its coarse neighbours; a cell no water can show in (none of the level's cells under it, or the ground
- * above it) is drawn collapsed. Water.hlsl draws them (Tess0.x 6 the cells, 7 the patches). The water is
+ * One mesh over the whole plane has no border with the far tiles, so the waves reach as far as the water is seen, each
+ * cell a few pixels across. Its vertices are spread by where the waves move (ProjectedGridCS.hlsl, the warp): a coarse
+ * pass measures how far the surface bends between its points on screen, and the rows and each row's columns are placed
+ * by the cumulative density, up to WarpMaxDensity times denser than on calm water, which takes fewer. Every row and
+ * column stays monotone: one mesh, no seams. The vertices are evaluated once a frame, filtered to the spacing at each
+ * one so the waves they carry do not swim as the grid slides over the water; a cell no water can show in (none of the
+ * level's cells under it, or the ground above it) is drawn collapsed. Water.hlsl draws them (Tess0.x 6). The water is
  * where Unified Water's coverage has cells at the grid's level (PBRWater::SeaCovers); rivers keep their meshes, and the
  * cells under them are taken out of the grids, except at the sea's level, where the sea's grid draws the river's mouth.
  */
 class ProjectedGrid
 {
 public:
-	static constexpr uint32_t MaxLevels = 4;    ///< grids a frame (the sea and three lakes); PBRW_GRID_MAX_LEVELS
-	static constexpr uint32_t Subdivision = 4;  ///< a breaker's patch is Subdivision^2 cells; PBRW_GRID_PATCH
+	static constexpr uint32_t MaxLevels = 4;  ///< grids a frame (the sea and three lakes); PBRW_GRID_MAX_LEVELS
 	static constexpr uint32_t MaxVertices = 300000;
-	/// The breakers' patch vertices a frame, (subdivision + 1)^2 a patch: the most patches at the finest subdivision.
-	static constexpr uint32_t MaxPatchVertices = 16384 * (Subdivision + 1) * (Subdivision + 1);
-	static constexpr uint32_t MaxPatches = MaxPatchVertices / 9;  ///< at the coarsest subdivision (2)
+	static constexpr uint32_t WarpColumns = 96;    ///< the warp's points across a grid's rectangle; PBRW_WARP_NI
+	static constexpr uint32_t WarpRows = 54;       ///< and down it; PBRW_WARP_NJ
+	static constexpr uint32_t WarpTable = 128;     ///< entries of each warp table; PBRW_WARP_K
+	static constexpr float WarpMaxDensity = 3.0f;  ///< the densest the warp makes a point, times calm water's
+	static constexpr float WarpBendPixels = 0.5f;  ///< the bend a cell may cut off the waves, on screen
+	static constexpr float WarpEase = 0.3f;        ///< the share of this frame in the eased density
 
 	/** @brief One frame's layout inputs. */
 	struct FrameParams
@@ -46,6 +47,7 @@ public:
 		float viewportHeight = 0.0f;
 		float cellPixels = 8.0f;   ///< target cell size on screen (pixels)
 		float maxDistance = 0.0f;  ///< the farthest a vertex is cast (units)
+		float waveBound = 0.0f;    ///< the most the waves move a point of the water, in any direction (units)
 	};
 
 	/** @brief A grid built this frame, for the draws (PBRWater GpuData::Proj0-2). */
@@ -56,8 +58,7 @@ public:
 		uint32_t rows = 0;
 		uint32_t firstVertex = 0;
 		uint32_t firstCell = 0;
-		uint32_t firstPatch = 0;
-		uint32_t subdivision = Subdivision;  ///< a patch's cells across (2..Subdivision; 1: no patches)
+		float4 range{};  ///< its rectangle: NDC x from, to, y from, to
 	};
 
 	/** @brief Compiles the compute shaders and creates the buffers. */
@@ -80,8 +81,8 @@ public:
 	bool HasTexCoords(float z) const;
 
 	/**
-	 * @brief Lays the grids out over the parts of the screen their levels can cover and evaluates their vertices and the
-	 * breakers' patches. The PBR Water constants (b7), the frame constants (b12), the water textures and samplers must be
+	 * @brief Lays the grids out over the parts of the screen their levels can cover, warps them by the waves and evaluates
+	 * their vertices. The PBR Water constants (b7), the frame constants (b12), the water textures and samplers must be
 	 * bound to the compute stage.
 	 */
 	void Build(const FrameParams& params, uint32_t frame);
@@ -95,8 +96,14 @@ public:
 
 	/** @brief Draws grid `slot`'s cells with the bound pipeline (Water.hlsl's vertex shader, Tess0.x 6). */
 	void DrawCells(uint32_t slot) const;
-	/** @brief Draws grid `slot`'s breaker patches (Tess0.x 7). */
-	void DrawPatches(uint32_t slot) const;
+
+	/**
+	 * @brief The first grid's warp density over its rectangle (PBRWater.hlsli GridDensity): x along a row, y of the row,
+	 * each over the mean. With the rectangle (GpuData::Proj2), the spacing the pixels and the vertices agree on (GridSpacing).
+	 */
+	ID3D11ShaderResourceView* DensitySRV() const { return densityTexture ? densityTexture->srv.get() : nullptr; }
+	/** @brief The rectangle of the first grid of the last frame that built one (GpuData::Proj2), zero before any. */
+	float4 WarpRange() const { return built.empty() ? float4{} : built[0].range; }
 
 	/** @brief Whether the worldspace has water levels for grids. */
 	bool HasCells() const { return cellsSRV != nullptr; }
@@ -115,7 +122,7 @@ private:
 		float range[4];
 		float plane[4];
 		uint32_t layout[4];
-		uint32_t patches[4];
+		uint32_t warp[4];
 		float4 texCoordU;
 		float4 texCoordV;
 	};
@@ -134,18 +141,16 @@ private:
 
 	void CreateBuffers();
 	int FindLevel(float z) const;
-	/// Draws `count` cells' indices from `firstIndex` (patches: `count` 0, their indirect arguments at `argsOffset`).
-	void Draw(uint32_t count, uint32_t firstIndex, const ID3D11ShaderResourceView* vertexView, uint32_t argsOffset) const;
-
-	winrt::com_ptr<ID3D11ComputeShader> gridCS, flagCS, argsCS, patchCS;
+	winrt::com_ptr<ID3D11ComputeShader> coarseCS, densityCS, warpCS, gridCS, flagCS;
 	std::unique_ptr<ConstantBuffer> constants;
 	std::unique_ptr<Buffer> levelsBuffer;
 	std::unique_ptr<Buffer> vertices;
-	std::unique_ptr<Buffer> flags;
-	std::unique_ptr<Buffer> patches;
-	std::unique_ptr<Buffer> patchVertices;
-	winrt::com_ptr<ID3D11Buffer> counters, args, cellIndices;
-	winrt::com_ptr<ID3D11UnorderedAccessView> countersUAV, argsUAV, cellIndicesUAV;
+	std::unique_ptr<Buffer> coarse;     ///< per level, per warp point: its displacement and curl (CoarseCS)
+	std::unique_ptr<Buffer> density;    ///< per level, per warp point: its eased density (DensityCS)
+	std::unique_ptr<Buffer> warpTable;  ///< per level: the rows' table, then each point row's columns' table (WarpCS)
+	std::unique_ptr<Texture2D> densityTexture;
+	winrt::com_ptr<ID3D11Buffer> cellIndices;
+	winrt::com_ptr<ID3D11UnorderedAccessView> cellIndicesUAV;
 
 	winrt::com_ptr<ID3D11Texture2D> cellsTexture;
 	winrt::com_ptr<ID3D11ShaderResourceView> cellsSRV;

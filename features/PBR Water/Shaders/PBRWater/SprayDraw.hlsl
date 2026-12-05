@@ -15,6 +15,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "PBRWater/Spray.hlsli"
 
@@ -22,14 +23,23 @@ StructuredBuffer<PBRWaterSpray::Emitter> Emitters : register(t0);
 StructuredBuffer<PBRWaterSpray::Particle> Particles : register(t1);
 StructuredBuffer<uint> Alive : register(t2);
 
+/// The game's distance fog (SprayParticles::DrawCB), as the vanilla shaders' FogParam.
+cbuffer SprayDrawCB : register(b8)
+{
+	float4 FogNear;   // rgb near colour (sRGB)
+	float4 FogFar;    // rgb far colour (sRGB)
+	float4 FogParam;  // x near / (far - near), y 1 / (far - near), z power, w clamp (0: no fog)
+};
+
 struct VS_OUTPUT
 {
-	float4 position : SV_POSITION;
-	float3 positionWS : TEXCOORD0;             // camera-relative
-	float3 normalWS : TEXCOORD1;               // a puff's bulging normal
-	float2 uv : TEXCOORD2;                     // -1..1 across the quad (droplets: x across, y along the streak)
-	nointerpolation float4 info : TEXCOORD3;   // x alpha, y emitter, z view depth of the centre (units), w radius (units)
-	nointerpolation float4 shape : TEXCOORD4;  // droplets: x streak length over width; puffs: x life (0..1), yz noise offset
+	float4 position: SV_POSITION;
+	float3 positionWS: TEXCOORD0;             // camera-relative
+	float3 normalWS: TEXCOORD1;               // a puff's bulging normal
+	float2 uv: TEXCOORD2;                     // -1..1 across the quad (droplets: x across, y along the streak)
+	nointerpolation float4 info: TEXCOORD3;   // x alpha, y emitter, z view depth of the centre (units), w radius (units)
+	nointerpolation float4 shape: TEXCOORD4;  // droplets: x streak length over width; puffs: x life (0..1), yz noise offset
+	nointerpolation float4 fog: TEXCOORD5;    // rgb the fog's colour, a its amount, at the particle's centre (one per particle)
 };
 
 #if defined(VSHADER)
@@ -49,6 +59,10 @@ VS_OUTPUT VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	float3 centre = p.position - FrameBuffer::CameraPosAdjust.xyz;
 	float distance = length(centre);
+	// Fogged as the scene around it is (Lighting.hlsl's vertex fog), once per particle: a particle is far smaller than
+	// the fog's distances.
+	float fog = min(FogParam.w, exp2(FogParam.z * log2(max(saturate(distance * FogParam.y - FogParam.x), 1e-6))));
+	o.fog = float4(lerp(ColorManagement::SRGBToWorking(FogNear.rgb), ColorManagement::SRGBToWorking(FogFar.rgb), fog), fog);
 	float distanceFade = 1.0 - smoothstep(0.8 * em.Size.w, em.Size.w, distance);
 	float alpha = em.Color.a * fadeIn * fadeOut * distanceFade;
 
@@ -143,14 +157,17 @@ float ValueNoise(float2 p)
 {
 	float2 i = floor(p);
 	float2 f = p - i;
-	float2 u = f * f * (3.0 - 2.0 * f);
+	// Quintic fade: the cubic's kinks at the cells' edges drew a puff filling the view as a grid of soft squares.
+	float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 	return lerp(lerp(Hash2(i), Hash2(i + float2(1.0, 0.0)), u.x), lerp(Hash2(i + float2(0.0, 1.0)), Hash2(i + 1.0), u.x), u.y);
 }
 
-/// Three octaves of value noise, 0..1.
+/// Three octaves of value noise, 0..1, each on a lattice turned its own way so no grid lines up between them.
 float Fbm(float2 p)
 {
-	return 0.5333 * ValueNoise(p) + 0.2667 * ValueNoise(p * 2.03 + 17.1) + 0.2 * ValueNoise(p * 4.07 + 41.7);
+	static const float2x2 turnA = float2x2(0.8, -0.6, 0.6, 0.8);
+	static const float2x2 turnB = float2x2(-0.28, -0.96, 0.96, -0.28);
+	return 0.5333 * ValueNoise(p) + 0.2667 * ValueNoise(mul(turnA, p) * 2.03 + 17.1) + 0.2 * ValueNoise(mul(turnB, p) * 4.07 + 41.7);
 }
 
 /// Henyey-Greenstein phase function over the isotropic one (1 / 4 pi): 1 for g = 0.
@@ -204,8 +221,9 @@ float4 PSMain(VS_OUTPUT input) :
 		float2 q = input.uv * (2.0 + 3.0 * detail) + input.shape.yz + life * float2(0.6, -0.9);
 		float n1 = Fbm(q);
 		float n2 = Fbm(q * 2.13 + 7.31);
-		// The outline frays at a finer scale than the body breaks up.
-		float n3 = ValueNoise(q * 3.7 + 3.1);
+		// The outline frays at a finer scale than the body breaks up: wisps, not lumps (one octave: the body's two Fbm
+		// carry the rest).
+		float n3 = ValueNoise(mul(float2x2(0.5, -0.866, 0.866, 0.5), q) * 3.7 + 3.1);
 		float2 warped = input.uv + (float2(n1, n3) - 0.5) * (1.2 * detail);
 		float r = length(warped);
 		float body = (1.0 - smoothstep(0.25, 1.0, r)) * lerp(1.0, saturate(1.8 * n2 - 0.1), 0.6 * detail);
@@ -234,6 +252,10 @@ float4 PSMain(VS_OUTPUT input) :
 	float sunShare = droplet ? phase : 0.5 * phase + sunWrap;
 	float3 lit = SunColor(input.positionWS) * sunShare + ambient * skyShade;
 	float3 color = em.Color.rgb * lerp(1.0.xxx, lit, saturate(em.Shade.y));
+	color = lerp(color, input.fog.rgb, input.fog.a);
+	// The scene stores radiance pre-exposed (Linear Lighting; identity without it), as the vanilla particles write it
+	// (Particle.hlsl): unscaled, the spray turned dark and tinted by the sun whenever the exposure rose.
+	color = PreExposure::Encode(color);
 
 #	if defined(ENABLE_LL)
 	// Linear Lighting blends in linear space: the vanilla particles' alpha is gamma-shaped for it (Particle.hlsl).

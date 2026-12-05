@@ -29,6 +29,7 @@ namespace PBRWaterModel
 		float dUp = 0.0f;       ///< d up / d phase
 		float foam = 0.0f;      ///< 0..1 white water carried by the wave
 		float mean = 0.0f;      ///< mean of `up` over the wave at this stage
+		float stretch = 0.0f;   ///< the stage's steepest |dForward| over the whole wave
 	};
 
 	/** @brief The table, in texture layout: Phases x Stages texels of two float4 slices, row-major. */
@@ -38,7 +39,7 @@ namespace PBRWaterModel
 		static constexpr uint32_t Stages = 64;
 
 		std::vector<float> slice0;  ///< forward, up, dForward, dUp
-		std::vector<float> slice1;  ///< foam, mean, the stage's forward scale (so the surface never folds), unused
+		std::vector<float> slice1;  ///< foam, mean, the stage's forward scale (so the surface never folds), its steepest |dForward|
 
 		/** @brief Bilinear lookup, clamped: mirrors PBRWater::ShoreProfileAt. */
 		ShoreProfilePoint At(float phase, float stage) const;

@@ -519,7 +519,7 @@ VS_OUTPUT GridVertexFrom(PBRWaterTess::Vertex t)
 {
 	float3 worldOrigin = float3(World[0].w, World[1].w, World[2].w);
 	t.position = mul(InverseLinear(World), t.position - worldOrigin);
-	t.river = 0.0;  // the grid's cells carry their refinement flag there (ProjectedGridCS FlagCS)
+	t.river = 0.0;  // the grid's vertices carry the ground's height above them there (ProjectedGridCS Evaluate)
 	return CachedVertexFrom(t);
 }
 
@@ -528,14 +528,6 @@ VS_OUTPUT GridVertexFrom(PBRWaterTess::Vertex t)
 VS_OUTPUT GridWaterVertex(uint vertexID)
 {
 	return GridVertexFrom(TessellatedVertices[vertexID]);
-}
-
-/// Tess0.x 7: a vertex of a breaker's patch (one instance a patch, the patches' vertices in TessellatedVertices' slot).
-VS_OUTPUT GridPatchVertex(uint vertexID, uint instanceID)
-{
-	uint n = (uint)PBRWater::Proj2.z;
-	uint patch = (uint)PBRWater::Proj2.y + instanceID;
-	return GridVertexFrom(TessellatedVertices[PBRWaterGrid::PatchVertex(patch, PBRWaterGrid::ListCorner(vertexID, n), n)]);
 }
 
 /// A corner of a river mesh's triangle (PBRWater/RiverLattice.cpp GpuCorner), model space.
@@ -551,7 +543,7 @@ StructuredBuffer<uint> RiverTriangles : register(t106);  // the mesh's triangles
 /// The longest a river lattice's edge stands on screen (pixels): RiverLatticeCells grid cells (PBRWaterDraws.cpp).
 float RiverLatticePixels()
 {
-	return 3.0 * PBRWater::Tess0.y;
+	return 2.0 * PBRWater::Tess0.y;
 }
 
 /// The cuts of the edge from `a` to `b` (camera-relative): its length on screen over RiverLatticePixels, at most `n`.
@@ -639,11 +631,9 @@ VS_OUTPUT RiverLatticeVertex(uint vertexID, uint instanceID)
 
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
-	// Tess0.x 6 and 7: a projected grid's cells and its breakers' patches (PBRWater/ProjectedGrid.cpp).
+	// Tess0.x 6: a projected grid's cells (PBRWater/ProjectedGrid.cpp).
 	[branch] if (PBRWater::GridDraw())
 	{
-		if (PBRWater::Tess0.x > 6.5)
-			return GridPatchVertex(vertexID, instanceID);
 		return GridWaterVertex(vertexID);
 	}
 #			if defined(STENCIL)
@@ -2359,18 +2349,27 @@ PS_OUTPUT main(PS_INPUT input)
 	pbrBottomLight *= pbrWaveSunShare;
 	float3 pbrVolume = PBRWater::VolumeScatter(pbrOptics, pbrViewIn, pbrVolumePath, 0.0, -PBRWater::RefractedSunDirection(SunDir.xyz), pbrSunEntry, pbrSkyEntry);
 	float3 pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(diffuseOutput.refractionColor) * pbrTransmittance * pbrBottomLight + pbrVolume);
+	// A breaker's lip is a thin sheet of water over the air in its tube: the refraction shows the bed far behind it, which
+	// drew the lip as deep, dark water. Through the lip is the wave's own face across the tube, water of the same body
+	// colour under the same light; the lip adds its own scattering over its thickness, and the sun's glow through it is
+	// the subsurface term's (below, thinnest at the lip).
+	float pbrLip = saturate(pbrSurface.curl);
+	[branch] if (pbrLip > 0.0)
+		pbrTransmitted = lerp(pbrTransmitted, ColorManagement::LinearToScene(PBRWater::VolumeScatter(pbrOptics, pbrViewIn, 1e9, 0.0, -PBRWater::RefractedSunDirection(SunDir.xyz), pbrSunEntry, pbrSkyEntry)), pbrLip);
 
 	// Transmission through the crests (thin-layer scattering and backlit light). Enable Subsurface Scattering off:
 	// Light0.y is 0 and none of it is evaluated.
 	[branch] if (PBRWater::Light0.y > 0.0)
 	{
-		float3 pbrSunLight, pbrSkyLight;
-		ShadowSampling::ExtractLighting(1.0.xxx, input.WPosition.xyz, pbrSunLight, pbrSkyLight);
-		float pbrCrestThickness = max(PBRWater::Optics0.w * 0.6, 0.4 * PBRWater::UnitsPerMetre);
+		// The sun's own colour, as the other PBR terms take it (splitting white light against the ambient gives its complement).
+		float3 pbrSunLight = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting());
+		// A curling lip is thinner than any crest: it glows the most.
+		float pbrCrestThickness = lerp(max(PBRWater::Optics0.w * 0.6, 0.4 * PBRWater::UnitsPerMetre), 0.15 * PBRWater::UnitsPerMetre, pbrLip);
 		// Through the water's real thickness towards the sun where the heightfield reaches, but never less than the
 		// estimate without it: a sun-facing slope marches ~0 water, which would let the whole thickness glow unattenuated.
 		float pbrCrestSunPath = pbrWaveSun.valid ? max(pbrWaveSun.path, 0.5 * pbrCrestThickness) : -1.0;
-		pbrTransmitted += PBRWater::WaveTransmission(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath, pbrSunLight * dirShadow) * PBRWater::Light0.y;
+		// Added in linear light, as pbrSunLight is, then back to the scene's space.
+		pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(pbrTransmitted) + PBRWater::WaveTransmission(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath, pbrSunLight * dirShadow) * PBRWater::Light0.y);
 	}
 
 	// The waterline per pixel: the water's surface here (the waves, or the surf simulation's sheet) against the ground
@@ -2396,31 +2395,22 @@ PS_OUTPUT main(PS_INPUT input)
 	float pbrEdge = smoothstep(0.0, 0.12 * PBRWater::UnitsPerMetre, pbrFilm);
 	pbrEdge *= pbrEdge * (3.0 - 2.0 * pbrEdge);
 
-	// Foam: one coverage, drawn with one pattern. It is the most of the open sea's whitecaps (fftFoam, the cascades'
-	// accumulated Jacobian foam after GarrettGunnell/Water), the breakers' white water (breakerFoam,
-	// PBRWater::BreakerFoam) and the surf simulation's (swashFoam, SwashStepCS), with a lace along the swash's thin
-	// edge. The coverage takes the foam texture's bubbles (Crest's black-point fade) where the surface is flat and
-	// fades to the plain coverage on steep faces and with distance. The pattern holds still where the surface is,
-	// projected from above: the foam moves over it. Nothing is drawn from what the depth buffer shows through the
-	// water.
-	float pbrTipGap = pbrSurface.swashDepth > PBRWater::SwashMinDepth ? pbrSurface.swashSurface - pbrBed : -PBRWater::UnitsPerMetre;
-	// Antialiased over the pixel.
-	float pbrSheet = saturate(pbrTipGap / max(fwidth(pbrTipGap), 0.01) + 0.5) * pbrSurface.simShare;
-	// SurfaceFoam takes screen derivatives and skips the pattern where it gets no foam, so it is called unconditionally.
-	float3 pbrFoamPosition = input.WPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
-	// Near the waterline the mesh lies on the sand above the water (DisplaceSurface): the water seen there is further
-	// along the view ray, where it reaches the water's surface, and the pattern is projected from there.
-	float pbrMeshAbove = (input.WPosition.z - input.WaveParam.z) - pbrSurface.height;
-	if (pbrMeshAbove > 0.0 && viewDirection.z < -0.01)
-		pbrFoamPosition += viewDirection * min(pbrMeshAbove / -viewDirection.z, pbrPathLength);
-	float pbrFlat = smoothstep(0.80, 0.95, pbrSurface.waveNormal.z);
-	// The swash's edge: what each uprush pushes ahead of it and the backwash leaves where the sheet thins over the sand.
-	float pbrEdgeLace = 0.4 * pbrSurface.simShare * (1.0 - smoothstep(0.02 * PBRWater::UnitsPerMetre, 0.10 * PBRWater::UnitsPerMetre, pbrFilm));
-	// Foam Amount and Foam Coverage scale the surf's as they do the breakers' (Foam1.z; the sea's in OceanAssembleCS).
-	float pbrSwashCoverage = saturate(max(pbrSurface.swashFoam * pbrSheet, pbrEdgeLace) * PBRWater::Foam1.z);
-	// Enable Foam off: no coverage, so SurfaceFoam skips its pattern reads and the lit foam below is not entered.
-	float pbrFoamCoverage = max(max(saturate(pbrSurface.fftFoam), pbrSurface.breakerFoam), pbrSwashCoverage) * PBRWater::FoamFade(length(input.WaveParam.xyz)) * (PBRWater::FoamEnabled() ? 1.0 : 0.0);
-	float pbrFoamPattern = PBRWaterFoam::SurfaceFoam(pbrFoamPosition.xy, pbrFoamCoverage, PBRWater::FoamTile(), PBRWater::OceanSampler, pbrFlat);
+	// Foam: one Jacobian coverage (after GarrettGunnell/Water), drawn plainly: the open sea's whitecaps (fftFoam, the
+	// cascades' accumulated foam) and the shore's (breakerFoam: the breakers, their curl and the bores, accumulated on the
+	// surf's grid). Enable Foam off: none, and the lit foam below is not entered.
+	float pbrFoamCoverage = max(saturate(pbrSurface.fftFoam), saturate(pbrSurface.breakerFoam)) * (PBRWater::FoamEnabled() ? 1.0 : 0.0);
+	// The bubble cloud breaking drives under the foam lingers a little past it (Callaghan, Deane and Stokes 2013): the
+	// water under and around the foam is milky, not the clear sea's dark. The same coverage, so it follows the foam.
+	// The bubbles scatter back the light that reached them through the water (a pale green-blue) in place of part of the
+	// clear water's dark; the reflection and the ripples stay on top.
+	float pbrBubbles = saturate(1.5 * pbrFoamCoverage);
+	[branch] if (pbrBubbles > 0.0)
+	{
+		float3 pbrBubbleLight = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * saturate(SunDir.z) +
+		                        ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
+		float3 pbrBubbleColor = ColorManagement::LinearToScene(float3(0.16, 0.30, 0.32) * pbrBubbleLight);
+		pbrTransmitted = lerp(pbrTransmitted, pbrBubbleColor, 0.4 * pbrBubbles);
+	}
 
 	float specularFraction = lerp(1, fresnel, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(pbrTransmitted, specularColor, specularFraction);
@@ -2431,7 +2421,7 @@ PS_OUTPUT main(PS_INPUT input)
 #							endif
 	pbrSunGlint *= pbrEdge;
 	float pbrFilmFoam = smoothstep(0.0, 0.04 * PBRWater::UnitsPerMetre, pbrFilm);
-	float pbrFoam = pbrFoamPattern * pbrFilmFoam;
+	float pbrFoam = pbrFoamCoverage * pbrFilmFoam;
 	// The foam's relief: its coverage is a thickness (a few centimetres of bubbles), and the screen-space slope of that
 	// thickness tilts the water's normal (Mikkelsen's surface gradient), so the foam is lit as a layer on the waves.
 	// Taken here, in uniform control flow.
@@ -2457,7 +2447,8 @@ PS_OUTPUT main(PS_INPUT input)
 #							if defined(SKYLIGHTING)
 		pbrSkyIrradiance *= Skylighting::EvaluateDiffuse(skylightingSH, pbrFoamNormal, Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 #							endif
-		float3 pbrFoamColor = ColorManagement::LinearToScene(PBRWaterFoam::Albedo * (pbrFoamIrradiance + pbrSkyIrradiance));
+		float3 pbrFoamLight = pbrFoamIrradiance + pbrSkyIrradiance;
+		float3 pbrFoamColor = ColorManagement::LinearToScene(PBRWaterFoam::Albedo * pbrFoamLight);
 		finalColorPreFog = lerp(finalColorPreFog, pbrFoamColor, pbrFoam);
 	}
 	// Foam scatters the glint with the rest of the light that reaches it.

@@ -27,7 +27,7 @@ namespace PBRWaterDeferred
 {
 	cbuffer DeferredDraw : register(b13)
 	{
-		uint4 Tag;        // x this grid's tag (1..PBRWATER_DEFERRED_MESHES), y the tile list's room for each mesh, z unused, w the shore train is baked (DeferredShoreCS)
+		uint4 Tag;        // x this grid's tag (1..PBRWATER_DEFERRED_MESHES), y the tile list's room for each mesh, z, w unused
 		float4 Viewport;  // xy the viewport's size (pixels)
 		float4 UVMapU;    // unused
 		float4 UVMapV;    // unused
@@ -187,10 +187,6 @@ namespace PBRWaterDeferred
 		float4 world = mul(FrameBuffer::CameraViewProjInverse, float4(screenUV.x * 2.0 - 1.0, 1.0 - screenUV.y * 2.0, p.depth, 1.0));
 		float3 displaced = world.xyz / world.w;
 		float3 undisplaced = displaced - recordWaves.xyz;
-		// The shore train from DeferredShoreCS (Tag.w: it ran this frame), read where the pixel program evaluates it.
-		PBRWater::BakedShoreActive = Tag.w != 0 && p.water;
-		PBRWater::BakedShorePixel = px;
-		PBRWater::BakedShoreDistance = max(length(displaced), 1.0);
 
 		VS_INPUT v = (VS_INPUT)0;
 		float3 worldOrigin = float3(World[0].w, World[1].w, World[2].w);

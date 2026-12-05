@@ -14,6 +14,8 @@ namespace
 	/// How far past the screen's edges a grid reaches (NDC), so waves pulled sideways or down never uncover the edge.
 	constexpr float MarginX = 0.15f;
 	constexpr float MarginY = 0.15f;
+	/// The most the bottom edge is pushed down for waves near a low camera (NDC): rows past it cost vertices off screen.
+	constexpr float MaxMarginBottom = 0.5f;
 	/// Margin around a level's projected cell bounds (NDC).
 	constexpr float BoundsPad = 0.05f;
 	/// Within this of a level a mesh or a cell stands at it (units).
@@ -21,8 +23,10 @@ namespace
 	constexpr float CellUnits = 4096.0f;
 	constexpr UINT VertexStride = 72;   ///< PBRWaterTess::Vertex
 	constexpr UINT SeaLevelsSlot = 28;  ///< PBRWater.hlsli SeaLevels
-	/// The args buffer: per level the patches' draw arguments (16 bytes), then per level their dispatch arguments (12 bytes).
-	constexpr UINT ArgsBytes = ProjectedGrid::MaxLevels * 16 + ProjectedGrid::MaxLevels * 12;
+	constexpr UINT DensitySlot = 24;    ///< PBRWater.hlsli GridDensity
+	constexpr UINT WarpPoints = ProjectedGrid::WarpColumns * ProjectedGrid::WarpRows;
+	/// Each level's warp tables: the rows', then one for each point row's columns.
+	constexpr UINT WarpTables = ProjectedGrid::WarpTable * (1 + ProjectedGrid::WarpRows);
 
 	/// ProjectedGridCS.hlsl ProjectedGridCB.
 	struct alignas(16) GridCB
@@ -30,6 +34,7 @@ namespace
 		float clipToWorld[4][4];
 		uint32_t pass[4];
 		float4 cells;
+		float4 warp;
 	};
 
 	void Transform(const float m[4][4], const float v[4], float out[4])
@@ -100,11 +105,12 @@ void ProjectedGrid::CompileShaders()
 		cs.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PBRWater\\ProjectedGridCS.hlsl", {}, "cs_5_0", entry)));
 		return cs;
 	};
+	coarseCS = compile("CoarseCS");
+	densityCS = compile("DensityCS");
+	warpCS = compile("WarpCS");
 	gridCS = compile("GridCS");
 	flagCS = compile("FlagCS");
-	argsCS = compile("ArgsCS");
-	patchCS = compile("PatchCS");
-	if (!gridCS || !flagCS || !argsCS || !patchCS) {
+	if (!coarseCS || !densityCS || !warpCS || !gridCS || !flagCS) {
 		gridCS = nullptr;
 		logger::warn("[PBR Water] The projected grid's shaders failed to compile; the water is drawn from its meshes");
 	}
@@ -115,13 +121,35 @@ void ProjectedGrid::CreateBuffers()
 	levelsBuffer = PBRWaterDetail::CreateStructuredBuffer(sizeof(GpuLevel), MaxLevels, "PBRWater::ProjectedGridLevels", true, false);
 
 	vertices = PBRWaterDetail::CreateStructuredBuffer(VertexStride, MaxVertices, "PBRWater::ProjectedGridVertices", true, true);
-	flags = PBRWaterDetail::CreateStructuredBuffer(sizeof(uint32_t), MaxVertices, "PBRWater::ProjectedGridFlags", false, true);
-	patches = PBRWaterDetail::CreateStructuredBuffer(sizeof(uint32_t), MaxPatches, "PBRWater::ProjectedGridPatches", false, true);
-	patchVertices = PBRWaterDetail::CreateStructuredBuffer(VertexStride, MaxPatchVertices, "PBRWater::ProjectedGridPatchVertices", true, true);
-	bool ok = CreateRaw(MaxLevels * 4, 0, "PBRWater::ProjectedGridCounters", counters, countersUAV);
-	ok = ok && CreateRaw(ArgsBytes, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "PBRWater::ProjectedGridArgs", args, argsUAV);
+	coarse = PBRWaterDetail::CreateStructuredBuffer(4 * sizeof(float), MaxLevels * WarpPoints, "PBRWater::ProjectedGridWarpPoints", false, true);
+	density = PBRWaterDetail::CreateStructuredBuffer(sizeof(float), MaxLevels * WarpPoints, "PBRWater::ProjectedGridWarpDensity", false, true);
+	warpTable = PBRWaterDetail::CreateStructuredBuffer(sizeof(float), MaxLevels * WarpTables, "PBRWater::ProjectedGridWarpTables", false, true);
+	// The eased densities start at none (DensityCS takes the first frame's as they are).
+	const UINT zeros[4] = {};
+	globals::d3d::context->ClearUnorderedAccessViewUint(density->uav.get(), zeros);
+	D3D11_TEXTURE2D_DESC densityDesc{};
+	densityDesc.Width = WarpColumns;
+	densityDesc.Height = WarpRows;
+	densityDesc.MipLevels = 1;
+	densityDesc.ArraySize = 1;
+	densityDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
+	densityDesc.SampleDesc.Count = 1;
+	densityDesc.Usage = D3D11_USAGE_DEFAULT;
+	densityDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	densityTexture = std::make_unique<Texture2D>(densityDesc, "PBRWater::ProjectedGridDensity");
+	D3D11_SHADER_RESOURCE_VIEW_DESC densitySrv{};
+	densitySrv.Format = densityDesc.Format;
+	densitySrv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	densitySrv.Texture2D.MipLevels = 1;
+	densityTexture->CreateSRV(densitySrv);
+	D3D11_UNORDERED_ACCESS_VIEW_DESC densityUav{};
+	densityUav.Format = densityDesc.Format;
+	densityUav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+	densityTexture->CreateUAV(densityUav);
+	const float ones[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	globals::d3d::context->ClearUnorderedAccessViewFloat(densityTexture->uav.get(), ones);
 	// The cells' index buffer, six indices a cell (FlagCS): the vertex shader runs about twice per vertex, not six times.
-	ok = ok && CreateRaw(MaxVertices * 6 * sizeof(uint32_t), 0, "PBRWater::ProjectedGridCellIndices", cellIndices, cellIndicesUAV, D3D11_BIND_INDEX_BUFFER);
+	const bool ok = CreateRaw(MaxVertices * 6 * sizeof(uint32_t), 0, "PBRWater::ProjectedGridCellIndices", cellIndices, cellIndicesUAV, D3D11_BIND_INDEX_BUFFER);
 
 	if (!ok) {
 		gridCS = nullptr;
@@ -284,6 +312,32 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 	const float dirX = centre[0] / centre[3], dirY = centre[1] / centre[3], dirZ = centre[2] / centre[3];
 	const float flat = std::sqrt(dirX * dirX + dirY * dirY);
 
+	// The bottom edge's margin under a plane below the camera. The edge row stays undisplaced (ProjectedGridCS skirt), so
+	// a wave near the camera that lifts the next rows above the screen's bottom stretches the edge cell into streaks
+	// across the screen: the edge goes where even water raised by the waves' bound, and carried that far away from the
+	// camera, still lies below the screen. Water that can reach the camera's height gets the most.
+	const float bottomNdc[4] = { 0.0f, -1.0f, 0.5f, 1.0f };
+	float bottom[4];
+	Transform(inverse, bottomNdc, bottom);
+	const float bottomX = bottom[0] / bottom[3], bottomY = bottom[1] / bottom[3], bottomZ = bottom[2] / bottom[3];
+	auto bottomMargin = [&](float relative) {
+		if (p.waveBound <= 0.0f)
+			return MarginY;
+		const float raised = relative + p.waveBound;
+		if (raised >= -1.0f || bottomZ >= 0.0f)
+			return MaxMarginBottom;
+		const float t = raised / bottomZ;
+		const float x = bottomX * t, y = bottomY * t;
+		const float horizontal = std::sqrt(x * x + y * y);
+		const float keep = horizontal > 1e-3f ? std::max(horizontal - p.waveBound, 0.0f) / horizontal : 0.0f;
+		const float point[4] = { x * keep, y * keep, relative, 1.0f };
+		float clip[4];
+		Transform(p.viewProj, point, clip);
+		if (clip[3] < 1e-3f)
+			return MaxMarginBottom;
+		return std::clamp(-1.0f - clip[1] / clip[3], MarginY, MaxMarginBottom);
+	};
+
 	// The levels whose meshes were drawn in the last few frames: the sea first, then the lakes nearest first (a level whose
 	// water is nowhere in view costs nothing).
 	auto wanted = [&](const Level& level) { return level.wantedFrame != 0 && level.wantedFrame + 2 >= frame; };
@@ -334,7 +388,7 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 		layout.relative = relative;
 		layout.range[0] = -1.0f - MarginX;
 		layout.range[1] = 1.0f + MarginX;
-		layout.range[2] = above ? -1.0f - MarginY : std::max(ring - 0.01f, -1.0f - MarginY);
+		layout.range[2] = above ? -1.0f - bottomMargin(relative) : std::max(ring - 0.01f, -1.0f - MarginY);
 		layout.range[3] = above ? std::min(ring + 0.01f, 1.0f + MarginY) : 1.0f + MarginY;
 
 		// The level's cells on screen: their bounds' corners, when all are in front of the camera.
@@ -380,16 +434,6 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 	std::array<GpuLevel, MaxLevels> gpu{};
 	uint32_t vertexCursor = 0;
 	uint32_t cellCursor = 0;
-	// A patch's cells never smaller than 2 pixels (one pixel quad a vertex): finer than that, every quad along a triangle
-	// edge is shaded once more for each triangle it touches. Cells too small to split once take no patches. The patches
-	// are packed at their own size (PBRWaterGrid::PatchVertex), so coarser ones fit more of them.
-	const uint32_t subdivision = static_cast<uint32_t>(std::clamp(std::floor(cell * scale / 2.0f), 1.0f, static_cast<float>(Subdivision)));
-	// The sea's breakers take the patches; each lake keeps an eighth of them.
-	const uint32_t patchCapacity = std::min(MaxPatches, MaxPatchVertices / ((subdivision + 1) * (subdivision + 1)));
-	const uint32_t lakeShare = patchCapacity / 8;
-	const uint32_t lakeLevels = static_cast<uint32_t>(std::count_if(layouts.begin(), layouts.end(), [&](const Layout& l) { return l.levelIndex != seaIndex; }));
-	const uint32_t seaShare = patchCapacity - std::min(lakeLevels, 7u) * lakeShare;
-	uint32_t patchCursor = 0;
 	for (const auto& layout : layouts) {
 		const uint32_t columns = static_cast<uint32_t>(std::clamp(std::floor(layout.columns / scale), 1.0f, 4096.0f));
 		const uint32_t rows = static_cast<uint32_t>(std::clamp(std::floor(layout.rows / scale), 1.0f, 4096.0f));
@@ -404,9 +448,7 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 		b.rows = rows;
 		b.firstVertex = vertexCursor;
 		b.firstCell = cellCursor;
-		const uint32_t patchesEach = layout.levelIndex == seaIndex ? seaShare : lakeShare;
-		b.firstPatch = patchCursor;
-		b.subdivision = subdivision;
+		b.range = { layout.range[0], layout.range[1], layout.range[2], layout.range[3] };
 		built.push_back(b);
 
 		auto& g = gpu[slot];
@@ -417,79 +459,83 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 		g.layout[1] = rows;
 		g.layout[2] = vertexCursor;
 		g.layout[3] = cellCursor;
-		g.patches[0] = b.firstPatch;
-		g.patches[1] = subdivision > 1 ? patchesEach : 0;
-		g.patches[2] = subdivision;
+		// Each slot keeps its own warp points and tables (their densities ease from frame to frame); the first writes the
+		// density texture the pixels read.
+		g.warp[0] = slot * WarpPoints;
+		g.warp[1] = slot * WarpTables;
+		g.warp[2] = slot == 0 ? 1u : 0u;
 		g.texCoordU = level.texCoordU;
 		g.texCoordV = level.texCoordV;
 		vertexCursor += count;
 		cellCursor += columns * rows;
-		patchCursor += patchesEach;
 	}
 	if (built.empty())
 		return;
 
 	auto context = globals::d3d::context;
 	context->UpdateSubresource(levelsBuffer->resource.get(), 0, nullptr, gpu.data(), 0, 0);
-	const UINT zeros[4] = {};
-	context->ClearUnorderedAccessViewUint(countersUAV.get(), zeros);
 
 	GridCB data{};
 	std::memcpy(data.clipToWorld, inverse, sizeof(inverse));
 	data.pass[1] = static_cast<uint32_t>(built.size());
 	data.cells = cellsMapping;
+	data.warp = { WarpMaxDensity, WarpBendPixels, WarpEase, 0.0f };
 	ID3D11Buffer* cb = constants->CB();
 	context->CSSetConstantBuffers(0, 1, &cb);
 	ID3D11ShaderResourceView* levelsView = levelsBuffer->srv.get();
 	context->CSSetShaderResources(0, 1, &levelsView);
-	// The cells, for which grid cells any water shows in (FlagCS).
+	// The cells, for which grid cells any water shows in (FlagCS) and where the waves are evaluated at all.
 	ID3D11ShaderResourceView* cellsView = cellsSRV.get();
 	context->CSSetShaderResources(SeaLevelsSlot, 1, &cellsView);
-	ID3D11UnorderedAccessView* uavs[5] = { vertices->uav.get(), flags->uav.get(), patches->uav.get(), countersUAV.get(), patchVertices->uav.get() };
-	context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
+	// The density texture is written here (WarpCS): off the pixels' slot while it is.
+	ID3D11ShaderResourceView* nullSrv = nullptr;
+	context->CSSetShaderResources(DensitySlot, 1, &nullSrv);
+	ID3D11UnorderedAccessView* uavs[6] = { vertices->uav.get(), cellIndicesUAV.get(), coarse->uav.get(), density->uav.get(), warpTable->uav.get(), densityTexture->uav.get() };
+	context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
 
 	auto pass = [&](uint32_t slot) {
 		data.pass[0] = slot;
 		constants->Update(data);
 	};
-	context->CSSetShader(gridCS.get(), nullptr, 0);
-	for (uint32_t slot = 0; slot < built.size(); ++slot) {
-		pass(slot);
-		context->Dispatch((built[slot].columns + 1 + 7) / 8, (built[slot].rows + 1 + 7) / 8, 1);
-	}
-	ID3D11UnorderedAccessView* indicesView = cellIndicesUAV.get();
-	context->CSSetUnorderedAccessViews(6, 1, &indicesView, nullptr);
-	context->CSSetShader(flagCS.get(), nullptr, 0);
-	for (uint32_t slot = 0; slot < built.size(); ++slot) {
-		pass(slot);
-		context->Dispatch((built[slot].columns + 7) / 8, (built[slot].rows + 7) / 8, 1);
-	}
-	ID3D11UnorderedAccessView* noIndices = nullptr;
-	context->CSSetUnorderedAccessViews(6, 1, &noIndices, nullptr);
-	// The patch counts into the arguments, then the arguments off the compute stage: the patches' dispatches read them.
-	ID3D11UnorderedAccessView* argsView = argsUAV.get();
-	context->CSSetUnorderedAccessViews(5, 1, &argsView, nullptr);
-	context->CSSetShader(argsCS.get(), nullptr, 0);
-	context->Dispatch(1, 1, 1);
-	ID3D11UnorderedAccessView* nullUav = nullptr;
-	context->CSSetUnorderedAccessViews(5, 1, &nullUav, nullptr);
-	context->CSSetShader(patchCS.get(), nullptr, 0);
-	for (uint32_t slot = 0; slot < built.size(); ++slot) {
-		pass(slot);
-		context->DispatchIndirect(args.get(), MaxLevels * 16 + slot * 12);
-	}
+	auto each = [&](ID3D11ComputeShader* shader, auto groups) {
+		context->CSSetShader(shader, nullptr, 0);
+		for (uint32_t slot = 0; slot < built.size(); ++slot) {
+			pass(slot);
+			const auto [x, y] = groups(built[slot]);
+			context->Dispatch(x, y, 1);
+		}
+	};
+	const auto warpGroups = [](const BuiltLevel&) { return std::pair<UINT, UINT>{ (WarpColumns + 7) / 8, (WarpRows + 7) / 8 }; };
+	each(coarseCS.get(), warpGroups);
+	each(densityCS.get(), warpGroups);
+	each(warpCS.get(), [](const BuiltLevel&) { return std::pair<UINT, UINT>{ 1, 1 }; });
+	// The vertices read the density just written (GridSpacing, the curl's spacing).
+	ID3D11UnorderedAccessView* noDensity = nullptr;
+	context->CSSetUnorderedAccessViews(5, 1, &noDensity, nullptr);
+	ID3D11ShaderResourceView* densityView = densityTexture->srv.get();
+	context->CSSetShaderResources(DensitySlot, 1, &densityView);
+	each(gridCS.get(), [](const BuiltLevel& b) { return std::pair<UINT, UINT>{ (b.columns + 1 + 7) / 8, (b.rows + 1 + 7) / 8 }; });
+	each(flagCS.get(), [](const BuiltLevel& b) { return std::pair<UINT, UINT>{ (b.columns + 7) / 8, (b.rows + 7) / 8 }; });
 
-	PBRWaterDetail::ClearComputeStage(context, 1, 5);
-	ID3D11ShaderResourceView* nullSrv = nullptr;
+	ID3D11UnorderedAccessView* nullUavs[6] = {};
+	context->CSSetUnorderedAccessViews(0, 6, nullUavs, nullptr);
+	context->CSSetShaderResources(0, 1, &nullSrv);
 	context->CSSetShaderResources(SeaLevelsSlot, 1, &nullSrv);
+	// Back to the caller's binding of the density (PBRWater::BindWaterCompute).
+	context->CSSetShaderResources(DensitySlot, 1, &densityView);
+	ID3D11Buffer* nullCb = nullptr;
+	context->CSSetConstantBuffers(0, 1, &nullCb);
+	context->CSSetShader(nullptr, nullptr, 0);
 	builtFrame = frame;
 }
 
-void ProjectedGrid::Draw(uint32_t count, uint32_t firstIndex, const ID3D11ShaderResourceView* vertexView, uint32_t argsOffset) const
+void ProjectedGrid::DrawCells(uint32_t slot) const
 {
+	if (slot >= built.size())
+		return;
 	auto context = globals::d3d::context;
 	// In the tessellator's vertex slot (Water.hlsl TessellatedVertices): the grid's vertices are the same struct.
-	auto* view = const_cast<ID3D11ShaderResourceView*>(vertexView);
+	ID3D11ShaderResourceView* view = vertices->srv.get();
 	context->VSSetShaderResources(109, 1, &view);
 
 	// A triangle list, both faces: the grid's winding on screen flips with the side of the plane the camera is on.
@@ -510,32 +556,16 @@ void ProjectedGrid::Draw(uint32_t count, uint32_t firstIndex, const ID3D11Shader
 	if (state)
 		context->RSSetState(state.get());
 
-	if (count) {
-		winrt::com_ptr<ID3D11Buffer> engineIndices;
-		DXGI_FORMAT engineFormat = DXGI_FORMAT_UNKNOWN;
-		UINT engineOffset = 0;
-		context->IAGetIndexBuffer(engineIndices.put(), &engineFormat, &engineOffset);
-		context->IASetIndexBuffer(cellIndices.get(), DXGI_FORMAT_R32_UINT, 0);
-		context->DrawIndexed(count, firstIndex, 0);
-		context->IASetIndexBuffer(engineIndices.get(), engineFormat, engineOffset);
-	} else {
-		context->DrawInstancedIndirect(args.get(), argsOffset);
-	}
+	winrt::com_ptr<ID3D11Buffer> engineIndices;
+	DXGI_FORMAT engineFormat = DXGI_FORMAT_UNKNOWN;
+	UINT engineOffset = 0;
+	context->IAGetIndexBuffer(engineIndices.put(), &engineFormat, &engineOffset);
+	context->IASetIndexBuffer(cellIndices.get(), DXGI_FORMAT_R32_UINT, 0);
+	context->DrawIndexed(built[slot].columns * built[slot].rows * 6, built[slot].firstCell * 6, 0);
+	context->IASetIndexBuffer(engineIndices.get(), engineFormat, engineOffset);
 
 	context->RSSetState(engineState.get());
 	context->IASetPrimitiveTopology(topology);
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->VSSetShaderResources(109, 1, &nullSrv);
-}
-
-void ProjectedGrid::DrawCells(uint32_t slot) const
-{
-	if (slot < built.size())
-		Draw(built[slot].columns * built[slot].rows * 6, built[slot].firstCell * 6, vertices->srv.get(), 0);
-}
-
-void ProjectedGrid::DrawPatches(uint32_t slot) const
-{
-	if (slot < built.size())
-		Draw(0, 0, patchVertices->srv.get(), slot * 16);
 }

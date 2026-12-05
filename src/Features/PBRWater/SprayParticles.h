@@ -160,6 +160,17 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(SimCB);
 
+	static constexpr UINT DrawSlot = 8;  ///< b8, vertex stage: DrawCB
+
+	/// Matches SprayDraw.hlsl SprayDrawCB: the game's distance fog (RE::Sky), as the vanilla shaders' FogParam.
+	struct alignas(16) DrawCB
+	{
+		float4 fogNear;   ///< rgb near colour (sRGB)
+		float4 fogFar;    ///< rgb far colour (sRGB)
+		float4 fogParam;  ///< x near / (far - near), y 1 / (far - near), z power, w clamp (0: no fog)
+	};
+	STATIC_ASSERT_ALIGNAS_16(DrawCB);
+
 	static EmitterGpu ToGpu(const Emitter& e, float amount);
 	void CreatePool(uint32_t size);
 	void CompileShaders();
@@ -172,6 +183,7 @@ private:
 	std::unique_ptr<Buffer> emitters;   ///< EmitterGpu x EmitterCount
 	std::unique_ptr<ConstantBuffer> emitCB;
 	std::unique_ptr<ConstantBuffer> simCB;
+	std::unique_ptr<ConstantBuffer> drawCB;
 	winrt::com_ptr<ID3D11ComputeShader> emitCS;       ///< the open sea
 	winrt::com_ptr<ID3D11ComputeShader> shoreEmitCS;  ///< the breakers (SPRAY_SHORE)
 	winrt::com_ptr<ID3D11ComputeShader> simCS;

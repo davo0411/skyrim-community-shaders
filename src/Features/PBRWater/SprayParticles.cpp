@@ -427,6 +427,7 @@ void SprayParticles::SetupResources()
 	}
 	emitCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<EmitCB>(), "PBRWater::SprayEmitCB");
 	simCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SimCB>(), "PBRWater::SpraySimCB");
+	drawCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<DrawCB>(), "PBRWater::SprayDrawCB");
 
 	// Premultiplied: each emitter sits anywhere between alpha blended and additive (the alpha it writes).
 	D3D11_BLEND_DESC blendDesc{};
@@ -505,7 +506,7 @@ void SprayParticles::CompileShaders()
 	drawVS.attach(reinterpret_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\PBRWater\\SprayDraw.hlsl", defines, "vs_5_0", "VSMain")));
 	drawPS.attach(reinterpret_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\PBRWater\\SprayDraw.hlsl", defines, "ps_5_0", "PSMain")));
 
-	ready = emitCS && shoreEmitCS && simCS && drawVS && drawPS && particles && alive && counters && drawArgs && emitters && emitCB && simCB;
+	ready = emitCS && shoreEmitCS && simCS && drawVS && drawPS && particles && alive && counters && drawArgs && emitters && emitCB && simCB && drawCB;
 	if (!ready)
 		logger::warn("[PBR Water] Spray shaders failed to compile; the waves throw no spray");
 }
@@ -651,6 +652,8 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	ID3D11Buffer* savedVSShared = nullptr;
 	ID3D11Buffer* savedPSCbs[3] = {};
 	ID3D11Buffer* savedPSPerFrame = nullptr;
+	ID3D11Buffer* savedPSDraw = nullptr;
+	ID3D11Buffer* savedVSDraw = nullptr;
 	winrt::com_ptr<ID3D11BlendState> savedBlend;
 	FLOAT savedBlendFactor[4]{};
 	UINT savedSampleMask = 0;
@@ -671,6 +674,8 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	context->VSGetConstantBuffers(5, 1, &savedVSShared);
 	context->PSGetConstantBuffers(4, 3, savedPSCbs);
 	context->PSGetConstantBuffers(12, 1, &savedPSPerFrame);
+	context->PSGetConstantBuffers(DrawSlot, 1, &savedPSDraw);
+	context->VSGetConstantBuffers(DrawSlot, 1, &savedVSDraw);
 	context->OMGetBlendState(savedBlend.put(), savedBlendFactor, &savedSampleMask);
 	context->OMGetDepthStencilState(savedDepth.put(), &savedStencilRef);
 	context->RSGetState(savedRasterizer.put());
@@ -683,6 +688,20 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 		ID3D11ShaderResourceView* psSrvs[4] = { emitters->srv.get(), nullptr, nullptr, sceneDepth };
 		ID3D11Buffer* shared = state->sharedDataCB->CB();
 		ID3D11SamplerState* samplerState = sampler.get();
+
+		// The game's distance fog, which the vanilla shaders take per draw (FogParam): the puffs hang tens of metres out
+		// over the water, and unfogged they read as dark smudges against the fogged sea behind them.
+		DrawCB dcb{};
+		if (auto* sky = RE::Sky::GetSingleton(); sky && sky->fogFar > sky->fogNear) {
+			const auto& n = sky->skyColor[RE::TESWeather::ColorTypes::kFogNear];
+			const auto& f = sky->skyColor[RE::TESWeather::ColorTypes::kFogFar];
+			const float range = sky->fogFar - sky->fogNear;
+			dcb.fogNear = { n.red, n.green, n.blue, 0.0f };
+			dcb.fogFar = { f.red, f.green, f.blue, 0.0f };
+			dcb.fogParam = { sky->fogNear / range, 1.0f / range, sky->fogPower, sky->fogClamp };
+		}
+		drawCB->Update(dcb);
+		ID3D11Buffer* drawBuffer = drawCB->CB();
 
 		// Only the colour target: the depth is read, not tested.
 		context->OMSetRenderTargets(1, bound.rtv, nullptr);
@@ -703,6 +722,7 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 		context->VSSetConstantBuffers(5, 1, &shared);
 		context->PSSetConstantBuffers(12, 1, &perFrame);
 		context->PSSetConstantBuffers(4, 3, psCbs);
+		context->VSSetConstantBuffers(DrawSlot, 1, &drawBuffer);
 		context->DrawInstancedIndirect(drawArgs->resource.get(), 0);
 	}
 
@@ -724,6 +744,8 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	context->VSSetConstantBuffers(5, 1, &savedVSShared);
 	context->PSSetConstantBuffers(4, 3, savedPSCbs);
 	context->PSSetConstantBuffers(12, 1, &savedPSPerFrame);
+	context->PSSetConstantBuffers(DrawSlot, 1, &savedPSDraw);
+	context->VSSetConstantBuffers(DrawSlot, 1, &savedVSDraw);
 	context->OMSetBlendState(savedBlend.get(), savedBlendFactor, savedSampleMask);
 	context->OMSetDepthStencilState(savedDepth.get(), savedStencilRef);
 	context->RSSetState(savedRasterizer.get());
@@ -735,4 +757,6 @@ void SprayParticles::Draw(ID3D11ShaderResourceView* sceneDepth)
 	PBRWaterDetail::ReleaseRef(savedVSCb);
 	PBRWaterDetail::ReleaseRef(savedVSShared);
 	PBRWaterDetail::ReleaseRef(savedPSPerFrame);
+	PBRWaterDetail::ReleaseRef(savedPSDraw);
+	PBRWaterDetail::ReleaseRef(savedVSDraw);
 }

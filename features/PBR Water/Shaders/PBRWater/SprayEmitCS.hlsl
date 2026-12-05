@@ -153,7 +153,7 @@ float CellWaterLevel(float2 absXY)
 	float depthMetres = max(-bed, 0.05);
 	float sources[5] = { source.x * saturate(crestMetres / 1.5), source.y * saturate(crestMetres / 1.0), surf, 0.0, 0.0 };
 
-	Launch l;
+	Launch l = (Launch)0;
 	// On the surf's sheet the surface is the simulation's (SwashOutCS y).
 	float surfaceHeight = source.x + source.y >= 1e-3 ? source.z : sheet.y;
 	l.surface = float3(absXY, level + surfaceHeight);
@@ -220,7 +220,7 @@ float SeaJacobian(float3 positionWS, PBRWater::WaveContext ctx)
 	float sources[5] = { 0.0, 0.0, 0.0, whitecap, whitecap * saturate((Wind.z - 9.0) / 8.0) };
 
 	PBRWater::WaveResult w = PBRWater::EvaluateWaves(positionWS, ctx, Grid.z, false);
-	Launch l;
+	Launch l = (Launch)0;
 	l.surface = float3(absXY, level) + w.displacement;
 	SetCellExtent(l, level);
 	l.up = normalize(lerp(float3(0.0, 0.0, 1.0), w.normal, 0.5));

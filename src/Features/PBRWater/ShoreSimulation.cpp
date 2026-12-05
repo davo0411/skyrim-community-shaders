@@ -368,6 +368,8 @@ void ShoreSimulation::UpdateFoam(float cameraX, float cameraY, float dt)
 				tiled = ListActiveTiles(steps);
 			SimCB stepCb = cb;
 			stepCb.dt = stepDt / static_cast<float>(steps);
+			// The foam grows and fades once a frame, on the first step, which covers the whole grid (SwashStepCS FoamDt).
+			stepCb.dryRate = i == 0 ? stepDt : 0.0f;
 			if (i > 0)
 				stepCb.shiftX = stepCb.shiftY = 0;
 			else if (fresh)

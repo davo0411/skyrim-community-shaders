@@ -1,5 +1,6 @@
 #include "PBRWater.h"
 #include "PBRWater/EngineWater.h"
+#include "PBRWater/FoamLace.h"
 #include "PBRWater/PBRWaterInternal.h"
 #include "PBRWater/Profiling.h"
 
@@ -32,9 +33,8 @@ using namespace PBRWaterDetail;
 #define PBRW_SETTINGS_FIELDS(X) \
 	X(WindSpeedCalm) X(WindSpeedStorm) X(EnableOceanWaves) X(WaveHeight) X(SwellHeight) X(SwellPeriod) \
 	X(SwellDirection) X(SwellPeakedness) X(SwellSpread) X(Choppiness) X(DirectionalSpread) X(FetchScale) \
-	X(EnableShoreWaves) X(WetShores) X(SurfQuality) X(ShoreShortestPeriod) X(ShoreLongestPeriod) X(ShoreTrainCycles) \
-	X(ShoreWaveVariation) X(ShoreCrestWobble) X(ShoreBoreWhelps) X(ShoreCurl) X(SwashLinger) X(SwashChurnHeight) \
-	X(SwashChurnDepth) X(SwashChurnSize) X(SwashChurnSpeed) \
+	X(EnableShoreWaves) X(WetShores) X(SurfQuality) X(ShoreTrainCycles) \
+	X(ShoreWaveVariation) X(ShoreCrestWobble) X(ShoreCurl) X(SwashLinger) \
 	X(EnableWaveShadows) X(EnablePointLightSpecular) X(EnableSkyOcclusion) X(EnableEnvReflections) X(EnableSSR) X(EnableSunShadows) \
 	X(EnableSkylighting) X(EnableFog) X(BatchedStencil) X(EnableWaterline) X(Roughness) X(SunSpecular) \
 	X(PointLightSpecular) X(PointLightEmitterRadius) X(EnableSubsurface) X(Subsurface) X(RefractionDistortion) X(WindRoughness) \
@@ -42,7 +42,7 @@ using namespace PBRWaterDetail;
 	X(EnableClarity) X(Visibility) X(Turbidity) X(SedimentColor) X(SedimentDensity) X(TurbidityPatchiness) \
 	X(TurbidityPatchSize) X(ShoreResuspension) X(StormTurbidity) X(WadingSilt) X(SedimentLayerHeight) X(SiltHalfLife) \
 	X(ScatteringAnisotropy) X(DownwellingAttenuation) \
-	X(EnableFoam) X(FoamAmount) X(FoamBias) X(FoamDecayRate) X(FoamFadeDistance) X(FoamBubbleSize) \
+	X(EnableFoam) X(FoamAmount) X(FoamBias) X(FoamDecayRate) \
 	X(EnableSpray) X(SprayAmount) X(SprayRange) X(SprayQuality) \
 	X(EnableRipples) X(EnableWakes) X(UnderwaterVolume) X(LightShaftSamples) X(LightShaftFocus) \
 	X(WakeStrength) X(RippleExtent) X(RippleHeight) X(RippleNormalStrength) X(RippleHalfLife) X(RippleHorizDisplace) \
@@ -114,18 +114,11 @@ void PBRWater::SanitizeSettings()
 	clamp(&Settings::Choppiness, 0.0f, 10.0f);
 	clamp(&Settings::DirectionalSpread, 0.0f, 1.0f);
 	clamp(&Settings::FetchScale, 1.0f, 1000.0f);
-	clamp(&Settings::ShoreShortestPeriod, 0.5f, 60.0f);
-	clamp(&Settings::ShoreLongestPeriod, 0.5f, 120.0f);
 	clamp(&Settings::ShoreTrainCycles, 1.0f, 64.0f);
 	clamp(&Settings::ShoreWaveVariation, 0.0f, 1.5f);
 	clamp(&Settings::ShoreCrestWobble, 0.0f, 2.0f);
-	clamp(&Settings::ShoreBoreWhelps, 0.0f, 2.0f);
 	clamp(&Settings::ShoreCurl, 0.0f, 2.0f);
 	clamp(&Settings::SwashLinger, 1.0f, 8.0f);
-	clamp(&Settings::SwashChurnHeight, 0.0f, 0.5f);
-	clamp(&Settings::SwashChurnDepth, 0.0f, 1.0f);
-	clamp(&Settings::SwashChurnSize, 0.05f, 3.0f);
-	clamp(&Settings::SwashChurnSpeed, 0.0f, 10.0f);
 	clamp(&Settings::Roughness, 0.001f, 1.0f);
 	clamp(&Settings::SunSpecular, 0.0f, Huge);
 	clamp(&Settings::PointLightSpecular, 0.0f, Huge);
@@ -150,8 +143,6 @@ void PBRWater::SanitizeSettings()
 	clamp(&Settings::FoamAmount, 0.0f, Huge);
 	clamp(&Settings::FoamBias, -100.0f, 100.0f);
 	clamp(&Settings::FoamDecayRate, 0.0f, Huge);
-	clamp(&Settings::FoamFadeDistance, 1.0f, 1000000.0f);
-	clamp(&Settings::FoamBubbleSize, 0.01f, 100.0f);
 	clamp(&Settings::SprayAmount, 0.0f, 100.0f);
 	clamp(&Settings::SprayRange, 16.0f, 2000.0f);
 	for (auto& emitter : s.SprayEmitters)
@@ -172,7 +163,6 @@ void PBRWater::SanitizeSettings()
 	clampValue(s.SedimentColor.y, 0.0f, Huge, d.SedimentColor.y);
 	clampValue(s.SedimentColor.z, 0.0f, Huge, d.SedimentColor.z);
 	// Ranges whose ends depend on each other.
-	s.ShoreLongestPeriod = std::max(s.ShoreLongestPeriod, s.ShoreShortestPeriod);
 	s.DisplacementFadeEnd = std::max(s.DisplacementFadeEnd, s.DisplacementFadeStart + 1.0f);
 	s.WaveResolution = std::clamp(s.WaveResolution, 0, 2);
 	s.SprayQuality = std::clamp(s.SprayQuality, 0, 2);
@@ -389,29 +379,15 @@ void PBRWater::DrawSettings()
 			Util::HoverTip(T(TKEY("surf_quality_tooltip"), "Simulates the broken waves' water through the inner surf and up the beach: bores, uprush, backwash and the foam they carry. Off: the shore waves end at the waterline, with no swash and no foam left on the water, and the whole simulation costs nothing. Low simulates a quarter of the cells at half the steps of High."));
 		}
 		Util::SliderFloatTip(T(TKEY("shore_train_cycles"), "Shore Wave Reach"), &s.ShoreTrainCycles, 2.0f, 16.0f, "%.1f waves",
-			T(TKEY("shore_train_cycles_tooltip"), "How many waves out from the shore the breaking wave train reaches. Beyond it the open sea's waves carry on. Default 7."));
+			T(TKEY("shore_train_cycles_tooltip"), "How far out in the open sea, in wavelengths from the nearest shore, the shore waves are born at the least. From there they travel in along the swell's direction and bend towards every shore over the bed. Default 7."));
 		Util::SliderFloatTip(T(TKEY("shore_crest_wobble"), "Crest Irregularity"), &s.ShoreCrestWobble, 0.0f, 1.0f, "%.2f",
 			T(TKEY("shore_crest_wobble_tooltip"), "How far the crests bend and drift along the coast, in waves, so stretches of beach break at different times instead of in one straight line. Default 0.35."));
-		Util::SliderFloatTip(T(TKEY("shore_bore_whelps"), "Bore Whelps"), &s.ShoreBoreWhelps, 0.0f, 1.5f, "%.2f",
-			T(TKEY("shore_bore_whelps_tooltip"), "A weak bore, or a wave that has passed over a sandbar into deeper water, trails a short string of smaller crests that follow its front and die away behind it. This scales their height. 0 leaves only the main waves. Default 0.6."));
 		Util::SliderFloatTip(T(TKEY("shore_curl"), "Breaker Curl"), &s.ShoreCurl, 0.0f, 1.5f, "%.2f",
 			T(TKEY("shore_curl_tooltip"), "How far plunging breakers curl over: the crest is thrown ahead of the wave and falls into the trough in front. 0 keeps the lip without the curl. Needs tessellation. Default 1."));
 		Util::SliderFloatTip(T(TKEY("swash_linger"), "Swash Linger"), &s.SwashLinger, 1.0f, 5.0f, "%.1fx",
 			T(TKEY("swash_linger_tooltip"), "How strongly the sand drags on each sheet of swash: higher, the water runs up less far and drains back down the beach more slowly, and its foam lingers on the sand. Default 2."));
-		Util::SliderFloatTip(T(TKEY("swash_churn_height"), "Swash Churn Height"), &s.SwashChurnHeight, 0.0f, 0.2f, "%.3f m",
-			T(TKEY("swash_churn_height_tooltip"), "The tallest the swash's churning lumps stand: the small waves that run through it, meet and heap up. 0 leaves the swash a smooth sheet. Default 0.05 m."));
-		Util::SliderFloatTip(T(TKEY("swash_churn_depth"), "Swash Churn Depth Share"), &s.SwashChurnDepth, 0.0f, 1.0f, "%.2f",
-			T(TKEY("swash_churn_depth_tooltip"), "How high the lumps stand as a share of the water's depth, up to Swash Churn Height: a deep, foaming uprush churns, a thin film barely moves. Default 0.35."));
-		Util::SliderFloatTip(T(TKEY("swash_churn_size"), "Swash Churn Size"), &s.SwashChurnSize, 0.1f, 1.5f, "%.2f m",
-			T(TKEY("swash_churn_size_tooltip"), "How large the churning lumps are. Smaller is choppier; lumps finer than the mesh show only in the shading. Default 0.35 m."));
-		Util::SliderFloatTip(T(TKEY("swash_churn_speed"), "Swash Churn Speed"), &s.SwashChurnSpeed, 0.0f, 5.0f, "%.1fx",
-			T(TKEY("swash_churn_speed_tooltip"), "How fast the lumps boil and drift, relative to the waves. Default 1.7."));
 
 		if (ImGui::CollapsingHeader(T(TKEY("advanced"), "Advanced"))) {
-			Util::SliderFloatTip(T(TKEY("shore_shortest_period"), "Shortest Shore Period"), &s.ShoreShortestPeriod, 1.0f, 6.0f, "%.1f s",
-				T(TKEY("shore_shortest_period_tooltip"), "The shore waves follow the sea's period, held between this and the longest period: the open sea's own periods would be as long as a beach is deep. Default 2.5 s."));
-			Util::SliderFloatTip(T(TKEY("shore_longest_period"), "Longest Shore Period"), &s.ShoreLongestPeriod, 2.0f, 8.0f, "%.1f s",
-				T(TKEY("shore_longest_period_tooltip"), "The longest period the shore waves take. Default 3.5 s."));
 			Util::SliderFloatTip(T(TKEY("shore_wave_variation"), "Wave Height Variation"), &s.ShoreWaveVariation, 0.0f, 1.5f, "%.2f",
 				T(TKEY("shore_wave_variation_tooltip"), "How much one wave's height differs from the next. Real waves are random and come in groups of big and small ones, and the big ones break further out: at 1 each wave breaks at its own distance from the shore, at 0 every wave is alike and they all break at the same place. How short the crests are (so how much one wave varies along its length) follows Wind Turbulence. Default 1."));
 		}
@@ -524,17 +500,13 @@ void PBRWater::DrawSettings()
 	if (ImGui::BeginTabItem(T(TKEY("tab_foam"), "Foam"))) {
 		IdScope id("foam");
 		Util::CheckboxTip(T(TKEY("enable_foam"), "Foam"), &s.EnableFoam,
-			T(TKEY("enable_foam_tooltip"), "White water on the open sea, the breakers and the surf, all drawn as one foam. Off: no foam is read or lit."));
+			T(TKEY("enable_foam_tooltip"), "White water where waves break: the open sea's crests, the breakers and their curl, and the bores in the surf. Off: no foam is read or lit."));
 		Util::SliderFloatTip(T(TKEY("foam_amount"), "Foam Amount"), &s.FoamAmount, 0.0f, 3.0f, "%.2f",
-			T(TKEY("foam_amount_tooltip"), "Foam is made only where waves break, in the open sea and in the surf. Scales how much foam the open sea's crests add each moment, and the breakers' and the surf's white water with it. Default 1."));
+			T(TKEY("foam_amount_tooltip"), "Foam is made only where waves break, at sea and on the shore. Scales how much foam they add each moment. Default 1."));
 		Util::SliderFloatTip(T(TKEY("foam_bias"), "Foam Coverage"), &s.FoamBias, -1.0f, 2.0f, "%.2f",
-			T(TKEY("foam_bias_tooltip"), "The wave compression (Jacobian) below which the open sea starts to foam. Higher foams on gentler waves and thickens the breakers' and the surf's white water. Default 0.85."));
+			T(TKEY("foam_bias_tooltip"), "The wave compression (Jacobian) below which the water starts to foam, at sea and in the surf. Higher foams on gentler waves. Default 0.85."));
 		Util::SliderFloatTip(T(TKEY("foam_decay_rate"), "Foam Fade Rate"), &s.FoamDecayRate, 0.0f, 0.2f, "%.4f",
-			T(TKEY("foam_decay_rate_tooltip"), "How quickly the open sea's foam fades once a crest has passed: by exp(-rate) every 1/60 s. Default 0.0175."));
-		Util::SliderFloatTip(T(TKEY("foam_fade_distance"), "Foam Fade Distance"), &s.FoamFadeDistance, 100.0f, 5000.0f, "%.0f m",
-			T(TKEY("foam_fade_distance_tooltip"), "Distance at which all foam has faded out. Default 1000 m."), ImGuiSliderFlags_Logarithmic);
-		Util::SliderFloatTip(T(TKEY("foam_bubble_size"), "Bubble Size"), &s.FoamBubbleSize, 0.01f, 1.0f, "%.3f m",
-			T(TKEY("foam_bubble_size_tooltip"), "Size of the bubbles in the foam pattern. Surf foam is a microfoam of bubbles a few centimetres across; the pattern also draws lace at three and nine times this. Default 0.03 m."), ImGuiSliderFlags_Logarithmic);
+			T(TKEY("foam_decay_rate_tooltip"), "How quickly foam fades once a wave has passed, at sea and in the surf: by exp(-rate) every 1/60 s. Default 0.0175."));
 		ImGui::EndTabItem();
 	}
 
@@ -614,7 +586,7 @@ void PBRWater::DrawSettings()
 			Util::HoverTip(T(TKEY("engine_reflections_tooltip"), "What the game renders into its own water reflection cubemap each frame. PBR water reflects Dynamic Cubemaps and screen-space reflections, so the game's mirrored scene is mostly unseen. Sky Only keeps the sky (Cloud Shadows and Dynamic Cubemaps fill from it); Off skips the render and needs Dynamic Cubemaps without Cloud Shadows, else it acts as Sky Only."));
 		}
 		Util::CheckboxTip(T(TKEY("enable_tessellation"), "Tessellation"), &s.EnableTessellation,
-			T(TKEY("enable_tessellation_tooltip"), "Draws the sea and the lakes as one grid each, spread evenly over the screen and cast onto the water, with its waves evaluated once a frame for every pass: the waves are real geometry out to the horizon, the triangles the same size on screen near and far, and breakers get finer cells where they curl. Rivers keep the game's meshes, cut finer near the camera; interior water keeps the game's meshes. Off: all water is the game's meshes, and the waves are limited by their resolution."));
+			T(TKEY("enable_tessellation_tooltip"), "Draws the sea and the lakes as one grid each, spread evenly over the screen and cast onto the water, with its waves evaluated once a frame for every pass: the waves are real geometry out to the horizon, its triangles a few pixels across, denser where the waves move and sparser on calm water. Rivers keep the game's meshes, cut finer near the camera; interior water keeps the game's meshes. Off: all water is the game's meshes, and the waves are limited by their resolution."));
 		{
 			Util::DisableGuard disable(!s.EnableTessellation);
 			Util::SliderFloatTip(T(TKEY("grid_cell_size"), "Grid Cell Size"), &s.GridCellSize, 4.0f, 24.0f, "%.0f px",
@@ -795,10 +767,9 @@ void PBRWater::SetupResources()
 	swallowDrawBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::SwallowDrawConstants");
 	for (auto& buffer : gridDrawBuffers)
 		buffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::GridDrawConstants");
-	for (auto& buffer : patchDrawBuffers)
-		buffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::GridPatchDrawConstants");
 	projectedGrid.Setup();
 	kelvinPattern = PBRWaterWake::CreatePattern();
+	foamLace = PBRWaterFoamLace::CreateLace();
 	CompileUnderwater();
 	underwaterCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<float4[5]>(), "PBRWater::UnderwaterCB");
 	{
@@ -921,10 +892,6 @@ void PBRWater::SetupResources()
 		noiseTexture->CreateUAV(uavDesc);
 	}
 	CompileSurfaceNoise();
-
-	// The foam texture takes a few hundred milliseconds to bake: off the render thread, uploaded when done.
-	if (!foamTexture && !foamBake.valid())
-		foamBake = std::async(std::launch::async, [] { return PBRWaterFoam::Bake(); });
 }
 
 void PBRWater::ClearShaderCache()
@@ -943,39 +910,6 @@ void PBRWater::ClearShaderCache()
 void PBRWater::Reset()
 {
 	frameDataFrame = UINT32_MAX;
-}
-
-void PBRWater::UpdateFoamTexture()
-{
-	if (foamTexture || !foamBake.valid() || foamBake.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-		return;
-	std::vector<PBRWaterFoam::Level> levels;
-	try {
-		levels = foamBake.get();
-	} catch (...) {
-		logger::warn("[PBR Water] Failed to bake the foam texture; the water draws no foam pattern");
-		return;
-	}
-	if (levels.empty())
-		return;
-
-	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = levels[0].size;
-	desc.Height = levels[0].size;
-	desc.MipLevels = static_cast<UINT>(levels.size());
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R8_UNORM;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_IMMUTABLE;
-	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	std::vector<D3D11_SUBRESOURCE_DATA> init(levels.size());
-	for (size_t i = 0; i < levels.size(); ++i) {
-		init[i].pSysMem = levels[i].texels.data();
-		init[i].SysMemPitch = levels[i].size;
-	}
-	foamTexture = CreateImmutableTexture(desc, init.data(), "PBRWater::FoamPattern");
-	if (!foamTexture)
-		logger::warn("[PBR Water] Failed to create the foam texture");
 }
 
 void PBRWater::UpdateFetchTexture()
@@ -1077,7 +1011,6 @@ void PBRWater::Prepass()
 
 	{
 		PBRWaterProfiling::Scope pass("PBRWater::Uploads");
-		UpdateFoamTexture();
 		UpdateFetchTexture();
 		UpdateTerrainTexture();
 	}
@@ -1181,12 +1114,12 @@ void PBRWater::UpdateFrameConstants()
 		const bool shoreReady = shore.enabled && snap->shoreField && shoreTextures.field == snap->shoreField;
 		const bool blending = shoreReady && snap->shoreBlend < 1.0f && snap->shorePrevious && previousShoreTextures.field == snap->shorePrevious;
 		d.Shore0 = { shoreReady ? 1.0f : 0.0f, blending ? snap->shoreBlend : 1.0f, 1.0f, shore.enabled ? shore.maxRunup : 0.0f };
-		d.Shore1 = { shore.crestWobble, 0.0f, shore.swellHeight, shore.windSeaHeight };
+		d.Shore1 = { shore.crestWobble, shore.swellDirection, shore.swellHeight, shore.windSeaHeight };
 		// The clock now and as last frame drew it (motion vectors); the first frame has no motion.
 		const float shoreClock = static_cast<float>(shore.phase);
 		const bool consecutive = lastFrame != UINT32_MAX && frame == lastFrame + 1 && frameData.Shore2.w > 0.0f;
 		d.Shore2 = { shoreClock, consecutive ? frameData.Shore2.x : shoreClock, 0.0f, shore.period };
-		d.Shore3 = { settings.SwashLinger, shore.whelps, settings.ShoreCurl, shore.deepLength };
+		d.Shore3 = { settings.SwashLinger, blending ? snap->shorePhaseOffset : 0.0f, settings.ShoreCurl, shore.deepLength };
 		d.Shore4 = { shoreReady ? snap->shoreField->omega : shore.omega, blending ? snap->shorePrevious->omega : shore.omega, 0.0f, 0.0f };
 		auto fieldMap = [](const PBRWaterModel::ShoreField& f) {
 			return float4{ f.minX - 0.5f * f.step, f.minY - 0.5f * f.step, 1.0f / (static_cast<float>(f.width) * f.step), 1.0f / (static_cast<float>(f.height) * f.step) };
@@ -1223,14 +1156,14 @@ void PBRWater::UpdateFrameConstants()
 	}
 
 	// The projected grid's spacing (PBRWater.hlsli GridSpacing): its cell on screen, at the internal render resolution so it
-	// scales with upscalers, and a breaker patch's cells across as ProjectedGrid::Build sizes them.
+	// scales with upscalers, warped by the first grid's density over its rectangle (Proj2, last frame's until it is built).
 	float renderHeight = static_cast<float>(globals::game::graphicsState->screenHeight);
 	if (globals::features::upscaling.loaded)
 		renderHeight *= globals::features::upscaling.resolutionScale.y;
 	const float projY = std::abs(globals::game::frameBufferCached.GetCameraProj()._22);
 	const float cellPixels = std::max(settings.GridCellSize, 2.0f);
-	const float patchCells = std::clamp(std::floor(cellPixels / 2.0f), 1.0f, static_cast<float>(ProjectedGrid::Subdivision));
-	d.Tess0 = { 0.0f, cellPixels, patchCells, 0.5f * renderHeight * projY };
+	d.Tess0 = { 0.0f, cellPixels, 0.0f, 0.5f * renderHeight * projY };
+	d.Proj2 = projectedGrid.WarpRange();
 	d.Draw0 = { 0.0f, static_cast<float>(settings.WireframeMode), static_cast<float>(settings.DebugView), 0.0f };
 	// The loaded cells: their water meets the flat LOD water at the grid's border, so the waves fade out before it.
 	// Read from the cells the grid holds, not TES::currentGridX/Y, which lag the grid.
@@ -1280,7 +1213,7 @@ void PBRWater::UpdateFrameConstants()
 	d.Light1 = { settings.Visibility, settings.EnableFoam ? 1.0f : 0.0f, settings.RefractionDistortion, settings.EnablePointLightSpecular ? settings.PointLightSpecular : 0.0f };
 	// The open sea's foam test, also applied to the shore waves' crests and folds (PBRWater::EvaluateWavesFiltered); z the
 	// same Amount and Coverage as a gain on the shore's foam coverages, which have no Jacobian (1 at the defaults).
-	d.Foam1 = { settings.FoamBias, settings.FoamFadeDistance, settings.FoamAmount * std::max(settings.FoamBias, 0.0f) / 0.85f, 0.0f };
+	d.Foam1 = { settings.FoamBias, settings.FoamDecayRate, OceanFoamGrowth * settings.FoamAmount, 0.0f };
 
 	// Water clarity and the light in the water.
 	d.Clarity0 = { settings.SedimentDensity / UnitsPerMetre, settings.Turbidity, settings.TurbidityPatchiness, settings.TurbidityPatchSize * UnitsPerMetre };
@@ -1325,8 +1258,12 @@ void PBRWater::UpdateFrameConstants()
 	// The artistic scales the shaders read (PBRWater.hlsli Tune3..Tune5).
 	d.Tune3 = { settings.RippleHorizDisplace, settings.RippleDisplaceClamp, settings.ShoreTrainCycles, 0.0f };
 	d.Tune4 = { settings.ShoreWaveVariation, PBRWaterModel::ShoreCrestLength(settings.DirectionalSpread), settings.DetailNormalCalm, settings.DetailNormalGale };
-	d.Tune5 = { settings.PointLightEmitterRadius, 0.0f, settings.FoamBubbleSize, 0.0f };
-	d.Swash1 = { settings.SwashChurnHeight * UnitsPerMetre, settings.SwashChurnDepth, settings.SwashChurnSize * UnitsPerMetre, settings.SwashChurnSpeed };
+	// The weather's water multiplier, which the engine folds into the water form's colours (TESWeather kWaterMultiplier):
+	// the optics take it back out (PBRWater::Extinction).
+	RE::NiColor multiplier{ 1.0f, 1.0f, 1.0f };
+	if (const auto sky = globals::game::sky)
+		multiplier = sky->skyColor[RE::TESWeather::ColorTypes::kWaterMultiplier];
+	d.Tune5 = { settings.PointLightEmitterRadius, multiplier.red, multiplier.green, multiplier.blue };
 
 	// The hulls the water is kept out of (PBRWater.hlsli InsideHull), nearest the camera first. Their centres relative to
 	// the reference camera, like the cascades' tile coordinates, so every view reads them at full precision.
@@ -1372,11 +1309,15 @@ PBRWaterModel::SpectrumParams PBRWater::CurrentSpectrumParams(float windSpeed, b
 	return params;
 }
 
+/// How far from the camera the sea's bands are looked for (units, ~1.9 km): beyond it a cell of the grid spans more than
+/// the longest band's waves, which its spacing filters out anyway.
+static constexpr float VisibleWaveReach = 131072.0f;
+
 // Cascades with any fetch-limited weight in the water within `range` of the eye (WaveSnapshot::BuildContext before depth and
 // shoaling, so it keeps a cascade that shoaling would later thin out: conservative).
 static uint32_t NeededCascadeMask(const PBRWaterModel::WaveSnapshot& snap, float eyeX, float eyeY, float range)
 {
-	constexpr int Grid = 5;
+	constexpr int Grid = 7;
 	const float windSpeed = snap.ocean->windSpeed;
 	const float openPeak = snap.ocean->peakOmega;
 	uint32_t mask = 0;
@@ -1460,13 +1401,10 @@ void PBRWater::MainThreadUpdate()
 	// Shoreline waves: the sea's dominant waves as a wave train, its clock carried on from last frame (it keeps running
 	// while shore waves are off, so turning them on never starts every beach in step).
 	PBRWaterModel::ShoreTuning shoreTuning;
-	shoreTuning.shortestPeriod = settings.ShoreShortestPeriod;
-	shoreTuning.longestPeriod = settings.ShoreLongestPeriod;
 	shoreTuning.trainCycles = settings.ShoreTrainCycles;
 	shoreTuning.setVariation = settings.ShoreWaveVariation;
 	shoreTuning.crestLength = PBRWaterModel::ShoreCrestLength(settings.DirectionalSpread);
 	shoreTuning.crestWobble = settings.ShoreCrestWobble;
-	shoreTuning.whelps = settings.ShoreBoreWhelps;
 	// After a settings change the train starts over from the new settings (UpdateShoreReset): no easing towards the new
 	// period, and its clock carries on at the new rate, so nothing pauses or races while the old state catches up.
 	const bool resetShore = UpdateShoreReset(dt);
@@ -1504,11 +1442,14 @@ void PBRWater::MainThreadUpdate()
 	next->shoreField = currentShore;
 	next->shorePrevious = previousShore;
 	next->shoreBlend = shoreBlend;
+	next->shorePhaseOffset = shorePhaseOffset;
 
 	// Cascades nothing near the camera can see are skipped on the GPU. Sampled every 10th call; without a fetch or ocean, all are needed.
 	if (cascadeMaskCalls++ % 10 == 0) {
 		const bool sampled = next->ocean && next->fetch;
-		neededCascades.store(sampled ? NeededCascadeMask(*next, eye.x, eye.y, settings.DisplacementFadeEnd) : 0xF, std::memory_order_relaxed);
+		// The grids carry the waves to the horizon (their spacing filters them, no fade): every band the visible sea needs.
+		const float reach = settings.EnableTessellation ? std::max(settings.DisplacementFadeEnd, VisibleWaveReach) : settings.DisplacementFadeEnd;
+		neededCascades.store(sampled ? NeededCascadeMask(*next, eye.x, eye.y, reach) : 0xF, std::memory_order_relaxed);
 	}
 
 	// Surf sleep: every 15th frame, look for a breaking beach within the surf grid around the camera. Frames between
@@ -1589,6 +1530,20 @@ void PBRWater::UpdateShoreField(float dt, bool enabled)
 		// make the crests stall or race.
 		previousShore = latest && currentShore && !shoreHardSwap ? currentShore : nullptr;
 		shoreBlend = previousShore ? 0.0f : 1.0f;
+		// The two fields' phases differ by whole waves wherever they agree (a field traced in world coordinates for another
+		// period or round another spot): moved by those at the new field's centre, where the player is, the blend only
+		// moves the crests there by what really differs, never sweeps waves past.
+		shorePhaseOffset = 0.0f;
+		if (previousShore) {
+			const float centreX = latest->minX + 0.5f * latest->step * static_cast<float>(latest->width - 1);
+			const float centreY = latest->minY + 0.5f * latest->step * static_cast<float>(latest->height - 1);
+			const auto now = latest->At(centreX, centreY);
+			const auto before = previousShore->At(centreX, centreY);
+			if (now.weight > 0.0f && before.weight > 0.0f) {
+				const float twoPi = static_cast<float>(PBRWaterModel::TwoPi);
+				shorePhaseOffset = twoPi * std::round((now.phaseLag - before.phaseLag) / twoPi);
+			}
+		}
 		currentShore = latest;
 		if (latest)
 			shoreHardSwap = false;
@@ -1601,8 +1556,8 @@ void PBRWater::UpdateShoreField(float dt, bool enabled)
 std::array<float, 21> PBRWater::ShoreSignature() const
 {
 	const auto& s = settings;
-	return { s.EnableShoreWaves ? 1.0f : 0.0f, s.ShoreShortestPeriod, s.ShoreLongestPeriod, 0.0f, s.ShoreTrainCycles,
-		s.ShoreWaveVariation, s.DirectionalSpread, s.ShoreCrestWobble, s.ShoreBoreWhelps, s.ShoreCurl, s.SwashLinger, s.FetchScale,
+	return { s.EnableShoreWaves ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f, s.ShoreTrainCycles,
+		s.ShoreWaveVariation, s.DirectionalSpread, s.ShoreCrestWobble, 0.0f, s.ShoreCurl, s.SwashLinger, s.FetchScale,
 		s.SwellHeight, s.SwellPeriod, s.SwellDirection, s.SwellSpread, s.SwellPeakedness, s.WaveHeight, s.WindSpeedCalm,
 		s.WindSpeedStorm, 0.0f };
 }
@@ -2144,11 +2099,18 @@ template <int N>
 void PBRWater::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
 {
 	auto& feature = globals::features::pbrWater;
+	// Before the pass can be skipped: every mesh at a grid's level is a candidate for the grid's material.
+	RE::BSShaderProperty* gridMaterial = feature.GridMaterialFor(pass);
 	if (feature.CollectStencilTile(pass, technique) || feature.SkipGridPass(pass))
 		return;
 	// Anything else the engine draws may change the state the collected tiles are drawn with.
 	feature.FlushStencilInstances();
+	// The pass that draws a grid binds the grid's chosen material in place of its own mesh's (GridMaterialFor).
+	RE::BSShaderProperty* const ownMaterial = pass->shaderProperty;
+	if (gridMaterial)
+		pass->shaderProperty = gridMaterial;
 	func(pass, technique, alphaTest, renderFlags);
+	pass->shaderProperty = ownMaterial;
 	feature.AfterEnginePass(pass, technique);
 }
 

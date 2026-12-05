@@ -65,6 +65,74 @@ namespace PBRWaterModel
 			}
 		}
 
+		/// The largest of `v` within `radius` texels along x and along y (a separable square max filter), clamped at the edges.
+		void MaxFilter(std::vector<float>& v, uint32_t w, uint32_t h, int radius)
+		{
+			std::vector<float> tmp(v.size());
+			for (uint32_t y = 0; y < h; ++y) {
+				for (uint32_t x = 0; x < w; ++x) {
+					float m = v[static_cast<size_t>(y) * w + x];
+					for (int d = -radius; d <= radius; ++d)
+						m = std::max(m, v[static_cast<size_t>(y) * w + std::clamp(static_cast<int>(x) + d, 0, static_cast<int>(w) - 1)]);
+					tmp[static_cast<size_t>(y) * w + x] = m;
+				}
+			}
+			for (uint32_t y = 0; y < h; ++y) {
+				for (uint32_t x = 0; x < w; ++x) {
+					float m = tmp[static_cast<size_t>(y) * w + x];
+					for (int d = -radius; d <= radius; ++d)
+						m = std::max(m, tmp[static_cast<size_t>(std::clamp(static_cast<int>(y) + d, 0, static_cast<int>(h) - 1)) * w + x]);
+					v[static_cast<size_t>(y) * w + x] = m;
+				}
+			}
+		}
+
+		/**
+		 * `v` averaged over the `mask` texels within tens of texels, on a quarter-resolution copy (`passes` Blur passes
+		 * there: a Gaussian of about sqrt(passes) quarter texels), read back bilinearly; texels outside the mask are left.
+		 */
+		void AverageWide(std::vector<float>& v, const std::vector<uint8_t>& mask, uint32_t w, uint32_t h, int passes, bool unit = true)
+		{
+			constexpr uint32_t Down = 4;
+			const uint32_t lw = (w + Down - 1) / Down;
+			const uint32_t lh = (h + Down - 1) / Down;
+			std::vector<float> sum(static_cast<size_t>(lw) * lh, 0.0f), weight(static_cast<size_t>(lw) * lh, 0.0f);
+			for (uint32_t y = 0; y < h; ++y) {
+				for (uint32_t x = 0; x < w; ++x) {
+					const size_t i = static_cast<size_t>(y) * w + x;
+					if (!mask[i])
+						continue;
+					const size_t j = static_cast<size_t>(y / Down) * lw + x / Down;
+					sum[j] += v[i];
+					weight[j] += 1.0f;
+				}
+			}
+			Blur(sum, lw, lh, passes);
+			Blur(weight, lw, lh, passes);
+			auto at = [&](const std::vector<float>& t, uint32_t xx, uint32_t yy) { return t[static_cast<size_t>(yy) * lw + xx]; };
+			for (uint32_t y = 0; y < h; ++y) {
+				for (uint32_t x = 0; x < w; ++x) {
+					const size_t i = static_cast<size_t>(y) * w + x;
+					if (!mask[i])
+						continue;
+					// Bilinear between the quarter-resolution texel centres.
+					const float fx = std::clamp((static_cast<float>(x) + 0.5f) / Down - 0.5f, 0.0f, static_cast<float>(lw - 1));
+					const float fy = std::clamp((static_cast<float>(y) + 0.5f) / Down - 0.5f, 0.0f, static_cast<float>(lh - 1));
+					const uint32_t x0 = std::min(static_cast<uint32_t>(fx), lw > 1 ? lw - 2 : 0u);
+					const uint32_t y0 = std::min(static_cast<uint32_t>(fy), lh > 1 ? lh - 2 : 0u);
+					const float tx = fx - static_cast<float>(x0);
+					const float ty = fy - static_cast<float>(y0);
+					auto bilinear = [&](const std::vector<float>& t) {
+						const float p = at(t, x0, y0) + (at(t, x0 + 1, y0) - at(t, x0, y0)) * tx;
+						const float q = at(t, x0, y0 + 1) + (at(t, x0 + 1, y0 + 1) - at(t, x0, y0 + 1)) * tx;
+						return p + (q - p) * ty;
+					};
+					const float average = bilinear(sum) / std::max(bilinear(weight), 1e-4f);
+					v[i] = unit ? std::clamp(average, 0.0f, 1.0f) : average;
+				}
+			}
+		}
+
 		/**
 		 * Fast sweeping (Zhao 2005) for |grad T| = cost (per texel) on the `active` texels, with the Godunov
 		 * upwind update. Texels outside `active` never pass values on.
@@ -183,12 +251,14 @@ namespace PBRWaterModel
 		out.travelTime = lerp2(travelTime);
 		out.phaseLag = omega * out.travelTime;
 		out.distance = lerp2(distance);
-		out.along = lerp2(along);
+		out.age = lerp2(age);
 		out.slownessX = lerp2(slownessX);
 		out.slownessY = lerp2(slownessY);
 		out.slope = lerp2(slope);
 		out.exposure = lerp2(exposure);
 		out.room = lerp2(room);
+		out.shelter = shelter.size() == travelTime.size() ? lerp2(shelter) : 1.0f;
+		out.turn = turn.size() == travelTime.size() ? lerp2(turn) : 0.0f;
 		// Fade out over the outer tenth of the field, so its moving edge never pops, as PBRWater::SampleShore.
 		const float edge = std::min(std::min(fx, maxX - fx) / maxX, std::min(fy, maxY - fy) / maxY);
 		out.weight = Smoothstep(0.0f, 0.1f, edge);
@@ -372,16 +442,9 @@ namespace PBRWaterModel
 		field->swellDirection = in.swellDirection;
 		field->level = in.level;
 
-		// Rays across the waterline: towards it in the water, away from it on land.
-		std::vector<float> rayX, rayY, inlandX, inlandY;
-		GradientDirections(waterDistance, water, w, h, -1.0f, rayX, rayY);
+		// Rays up the beach, away from the waterline: the swash there carries what the water it leaves holds.
+		std::vector<float> inlandX, inlandY;
 		GradientDirections(landDistance, land, w, h, 1.0f, inlandX, inlandY);
-		for (size_t i = 0; i < n; ++i) {
-			if (land[i]) {
-				rayX[i] = inlandX[i];
-				rayY[i] = inlandY[i];
-			}
-		}
 		if (cancelled())
 			return nullptr;
 
@@ -394,84 +457,234 @@ namespace PBRWaterModel
 			if (land[i] && landDistance[i] < Far)
 				inland.push_back(i);
 		}
-		std::sort(seaward.begin(), seaward.end(), [&](uint32_t a, uint32_t b) { return waterDistance[a] < waterDistance[b]; });
 		std::sort(inland.begin(), inland.end(), [&](uint32_t a, uint32_t b) { return landDistance[a] < landDistance[b]; });
 
-		// The time tau the waves take to the nearest waterline: Fluid Flux's coastline distance as a travel time along the
-		// straight ray from the shore at the phase speed over the real depths, so crests stay parallel to the coast and
-		// close up as the water shoals. (A true first-arrival eikonal races through deep holes and leaves uneven beds
-		// without coherent fronts.)
+		// The waves come in from the open sea. They are born as the swell, a plane wave travelling along its direction,
+		// in deep water (deeper than half their wavelength, where they do not feel the bed) that is open, at least
+		// `trainCycles` deep-water wavelengths from any shore; from there the eikonal |grad T| = 1 / c(h) (fast
+		// sweeping, Zhao 2005) carries their arrival time T in over the shoaling bed at the phase speed: the crests
+		// slow, close up and turn towards the depth contours (refraction), wrap round islands and headlands into their
+		// lee, and reach every shore the sea reaches, each at the angle the bed has turned them to. The crests are
+		// the isolines of T, so they run unbroken from the open sea to the beach, and they break wherever the depth
+		// they reach is too little for them (crestDepth; the shaders' breaking), not at a line drawn round the coast.
 		const float omega = std::max(in.omega, 0.05f);
 		field->omega = omega;
-		std::vector<float> tau(n, 0.0f), speed(n, 1.0f);
-		std::vector<uint8_t> reached(n, 0);
-		for (const uint32_t i : seaward) {
+		const float deepSpeed = G / omega;
+		const float deepLength = deepSpeed * static_cast<float>(TwoPi) / omega;
+		std::vector<float> speed(n, deepSpeed), cost(n, Far);
+		for (size_t i = 0; i < n; ++i) {
+			if (!water[i])
+				continue;
 			speed[i] = PhaseSpeed(omega, std::max(depth[i] * metresPerUnit, MinDepth));
-			const float cost = stepMetres / speed[i];
-			float behind = 0.0f;
-			if (waterDistance[i] <= in.step) {
-				tau[i] = waterDistance[i] / in.step * cost;
-				reached[i] = 1;
-			} else if (InterpolateDone(tau, reached, w, h, static_cast<float>(i % w) + rayX[i], static_cast<float>(i / w) + rayY[i], behind)) {
-				tau[i] = behind + cost;
-				reached[i] = 1;
+			cost[i] = stepMetres / speed[i];
+		}
+		std::vector<uint8_t> seed(n, 0);
+		{
+			const float spawnGap = std::max(in.trainCycles, 1.0f) * deepLength * static_cast<float>(UnitsPerMetre);
+			std::vector<uint8_t> deep(n, 0);
+			for (size_t i = 0; i < n; ++i)
+				deep[i] = water[i] && depth[i] * metresPerUnit >= 0.5f * deepLength && waterDistance[i] >= spawnGap;
+			// Connected stretches of open deep water (4-neighbour flood fill): only the sea beyond the field's edge or a
+			// basin wide enough to raise waves (eight wavelengths across) is the open sea. A lone pit in the bed (a
+			// dredged channel, a gap in the terrain) is not where waves come from.
+			const size_t openArea = static_cast<size_t>(std::pow(8.0f * deepLength * static_cast<float>(UnitsPerMetre) / in.step, 2.0f));
+			std::vector<uint32_t> label(n, 0), stack;
+			std::vector<uint32_t> members;
+			uint32_t next = 0;
+			for (uint32_t start = 0; start < n; ++start) {
+				if (!deep[start] || label[start])
+					continue;
+				++next;
+				members.clear();
+				stack.assign(1, start);
+				label[start] = next;
+				bool border = false;
+				while (!stack.empty()) {
+					const uint32_t i = stack.back();
+					stack.pop_back();
+					members.push_back(i);
+					const uint32_t x = i % w, y = i / w;
+					border = border || x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+					const uint32_t around[4] = { x > 0 ? i - 1 : i, x + 1 < w ? i + 1 : i, y > 0 ? i - w : i, y + 1 < h ? i + w : i };
+					for (const uint32_t j : around) {
+						if (deep[j] && !label[j]) {
+							label[j] = next;
+							stack.push_back(j);
+						}
+					}
+				}
+				if (border || members.size() >= openArea) {
+					for (const uint32_t i : members)
+						seed[i] = 1;
+				}
+			}
+			if (cancelled())
+				return nullptr;
+			// Water no open sea reaches (a lake, a pond, a sea inlet whose open water lies beyond the field) raises its
+			// own waves where it is deepest: in each connected body of water without a seed, the quarter nearest its
+			// greatest depth.
+			std::fill(label.begin(), label.end(), 0u);
+			next = 0;
+			for (uint32_t start = 0; start < n; ++start) {
+				if (!water[start] || label[start])
+					continue;
+				++next;
+				members.clear();
+				stack.assign(1, start);
+				label[start] = next;
+				bool seeded = false;
+				float deepest = 0.0f;
+				while (!stack.empty()) {
+					const uint32_t i = stack.back();
+					stack.pop_back();
+					members.push_back(i);
+					seeded = seeded || seed[i];
+					deepest = std::max(deepest, depth[i]);
+					const uint32_t x = i % w, y = i / w;
+					const uint32_t around[4] = { x > 0 ? i - 1 : i, x + 1 < w ? i + 1 : i, y > 0 ? i - w : i, y + 1 < h ? i + w : i };
+					for (const uint32_t j : around) {
+						if (water[j] && !label[j]) {
+							label[j] = next;
+							stack.push_back(j);
+						}
+					}
+				}
+				if (!seeded) {
+					for (const uint32_t i : members)
+						seed[i] = depth[i] >= 0.75f * deepest;
+				}
 			}
 		}
 		if (cancelled())
 			return nullptr;
-		field->travelTime = SmoothReached(tau, reached, w, h);
 
-		// The direction of travel, smoothed over ~7 m of water. Where rays from different stretches of shore meet (mid-channel,
-		// off a headland) they disagree and the average shortens: its length is how coherent the fronts are.
-		std::vector<float> fronts(n, 0.0f);
-		{
-			std::vector<float> gx(n, 0.0f), gy(n, 0.0f), weight(n, 0.0f);
-			for (size_t i = 0; i < n; ++i) {
-				if (reached[i]) {
-					gx[i] = rayX[i];
-					gy[i] = rayY[i];
-					weight[i] = 1.0f;
-				}
-			}
-			Blur(gx, w, h, 8);
-			Blur(gy, w, h, 8);
-			Blur(weight, w, h, 8);
-			auto& sx = field->slownessX;
-			auto& sy = field->slownessY;
-			sx.assign(n, 0.0f);
-			sy.assign(n, 0.0f);
-			for (size_t i = 0; i < n; ++i) {
-				if (!reached[i])
-					continue;
-				const float length = std::sqrt(gx[i] * gx[i] + gy[i] * gy[i]);
-				fronts[i] = length / std::max(weight[i], 1e-4f);
-				if (length > 1e-4f) {
-					// grad tau: seaward, its length 1 / c.
-					sx[i] = -gx[i] / length / speed[i];
-					sy[i] = -gy[i] / length / speed[i];
-				}
+		// The swell's plane wave on the seeds, in world coordinates so a field rebuilt round a moved player has the same
+		// crests in the same places, less whole periods at the field's centre: the same crests, with times small enough
+		// that a float keeps the phase to a fraction of a milliradian (ShoreCycles) across the whole worldspace.
+		const double swellX = std::cos(static_cast<double>(in.swellDirection)), swellY = std::sin(static_cast<double>(in.swellDirection));
+		const double period = TwoPi / omega;
+		auto plane = [&](double ux, double uy) { return (swellX * ux + swellY * uy) * MetresPerUnit / deepSpeed; };
+		const double anchor = period * std::round(plane(in.minX + 0.5 * in.step * (w - 1), in.minY + 0.5 * in.step * (h - 1)) / period);
+		std::vector<float> arrival(n, Far);
+		for (size_t i = 0; i < n; ++i) {
+			if (seed[i])
+				arrival[i] = static_cast<float>(plane(in.minX + static_cast<double>(i % w) * in.step, in.minY + static_cast<double>(i / w) * in.step) - anchor);
+		}
+		FastSweep(arrival, cost, water, w, h, 3, cancel);
+		if (cancelled())
+			return nullptr;
+		std::vector<uint8_t> reached(n, 0);
+		for (size_t i = 0; i < n; ++i)
+			reached[i] = water[i] && arrival[i] < Far;
+
+		// Where fronts that came round the two sides of an island meet in its lee, or off a headland, the arrival time has
+		// a crease and the crests a kink; sixteen passes (~7 m) round it into a bend and leave straight crests alone.
+		for (int pass = 0; pass < 16; ++pass)
+			arrival = SmoothReached(arrival, reached, w, h);
+
+		// The direction the waves travel in (up the arrival time) and, in the water, the rays the bed and the shelter are
+		// read along.
+		std::vector<float> rayX, rayY;
+		GradientDirections(arrival, reached, w, h, 1.0f, rayX, rayY);
+		for (size_t i = 0; i < n; ++i) {
+			if (land[i]) {
+				rayX[i] = inlandX[i];
+				rayY[i] = inlandY[i];
 			}
 		}
 
-		// The depth a wave answers to as its crest passes (m), which differs from the depth under the point in two ways:
-		// - a wave feels the bottom over a stretch of its crest, so the depth is averaged across the ray (a LAND quad at
-		//   least, a quarter wave at most either way);
-		// - breaking is not undone: a wave that broke over a shoal crosses the deeper water behind it as a bore, so the
-		//   depth is the least it has crossed on its way in, carried shorewards along the ray.
+		// The crests travel down the stored time, so it is the arrival time negated; its gradient is the slowness
+		// (seaward, 1 / c long). Where fronts meet head-on the smoothed gradient shortens, and its length against 1 / c
+		// says how coherent the fronts are there.
+		std::vector<float> fronts(n, 0.0f);
+		field->travelTime.assign(n, 0.0f);
+		field->slownessX.assign(n, 0.0f);
+		field->slownessY.assign(n, 0.0f);
+		for (size_t i = 0; i < n; ++i) {
+			if (reached[i])
+				field->travelTime[i] = -arrival[i];
+		}
+		for (size_t i = 0; i < n; ++i) {
+			float gx = 0.0f, gy = 0.0f;
+			if (!reached[i] || !Gradient(field->travelTime, reached, w, h, static_cast<int>(i % w), static_cast<int>(i / w), gx, gy))
+				continue;
+			field->slownessX[i] = gx / stepMetres;
+			field->slownessY[i] = gy / stepMetres;
+			fronts[i] = std::min(std::sqrt(gx * gx + gy * gy) / stepMetres * speed[i], 1.0f);
+		}
+
+		// How long the waves have travelled since they were born (s): the arrival time less the arrival at the seed its
+		// ray left from, carried in along the rays in order of arrival. The train grows in over its first wave from there.
+		{
+			std::vector<uint32_t> order;
+			order.reserve(n);
+			for (uint32_t i = 0; i < n; ++i) {
+				if (reached[i])
+					order.push_back(i);
+			}
+			std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return arrival[a] < arrival[b]; });
+			std::vector<float> born(n, 0.0f);
+			std::vector<uint8_t> done(n, 0);
+			for (const uint32_t i : order) {
+				const int x = static_cast<int>(i % w), y = static_cast<int>(i / w);
+				float value = arrival[i];
+				if (!seed[i] && !InterpolateDone(born, done, w, h, static_cast<float>(x) - rayX[i], static_cast<float>(y) - rayY[i], value)) {
+					// No ray behind it yet: the earliest neighbour's.
+					float earliest = Far;
+					for (int k = 0; k < 9; ++k) {
+						const int xx = x + k % 3 - 1, yy = y + k / 3 - 1;
+						if (xx < 0 || yy < 0 || xx >= static_cast<int>(w) || yy >= static_cast<int>(h))
+							continue;
+						const size_t j = static_cast<size_t>(yy) * w + static_cast<size_t>(xx);
+						if (done[j] && arrival[j] < earliest) {
+							earliest = arrival[j];
+							value = born[j];
+						}
+					}
+				}
+				born[i] = value;
+				done[i] = 1;
+			}
+			field->age.assign(n, 0.0f);
+			for (const uint32_t i : order)
+				field->age[i] = std::max(arrival[i] - born[i], 0.0f);
+			for (int pass = 0; pass < 4; ++pass)
+				field->age = SmoothReached(field->age, reached, w, h);
+		}
+		if (cancelled())
+			return nullptr;
+
+		// The depth a wave answers to as its crest passes (m). Two things make it differ from the depth under the
+		// point: - A wave feels the bottom over a stretch of its crest: the depth is averaged along the crest (across
+		// the ray), a LAND
+		//    quad at least and a quarter wave at most either way.
+		// - A wave that has broken over a shoal or bar crosses the deeper water behind it as a bore for a while. So the
+		//    depth is near the least the wave has crossed on its way in, carried shorewards along the ray and relaxing
+		//    back over a couple of wavelengths of deeper water, as the wave re-forms.
 		field->crestDepth.assign(n, 0.0f);
 		// Water the rays did not reach (far from any shore) answers to its own depth.
 		for (size_t i = 0; i < n; ++i)
 			field->crestDepth[i] = std::max(depth[i], 0.0f) * metresPerUnit;
 		{
-			auto depthAt = [&](float fx, float fy) {
+			auto bilinear = [&](const std::vector<float>& v, float fx, float fy) {
 				fx = std::clamp(fx, 0.0f, static_cast<float>(w - 1));
 				fy = std::clamp(fy, 0.0f, static_cast<float>(h - 1));
 				const uint32_t x0 = std::min(static_cast<uint32_t>(fx), w - 2);
 				const uint32_t y0 = std::min(static_cast<uint32_t>(fy), h - 2);
 				const float tx = fx - static_cast<float>(x0);
 				const float ty = fy - static_cast<float>(y0);
-				return Bilinear(depth, static_cast<size_t>(y0) * w + x0, w, tx, ty);
+				return Bilinear(v, static_cast<size_t>(y0) * w + x0, w, tx, ty);
 			};
+			// Over the water only: an islet or a headland within the reach is no depth a crest feels, and its negative
+			// depth (down to -1e4 where the land has no water level) drew the average to nothing beside every rock, which
+			// the least-depth carry below then took shorewards through a whole maze of islets.
+			std::vector<float> wetDepth(n, 0.0f), wetMask(n, 0.0f);
+			for (size_t i = 0; i < n; ++i) {
+				if (water[i]) {
+					wetDepth[i] = depth[i];
+					wetMask[i] = 1.0f;
+				}
+			}
 			constexpr float offsets[5] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
 			constexpr float weights[5] = { 1.0f, 2.0f, 3.0f, 2.0f, 1.0f };
 			std::vector<float> alongCrest(n, 0.0f);
@@ -480,25 +693,66 @@ namespace PBRWaterModel
 				const float y = static_cast<float>(i / w);
 				const float wavelength = speed[i] * static_cast<float>(TwoPi) / omega * static_cast<float>(UnitsPerMetre);
 				const float half = std::max(128.0f, 0.25f * wavelength) / in.step;
-				float sum = 0.0f;
-				for (int k = 0; k < 5; ++k)
-					sum += weights[k] * depthAt(x - rayY[i] * offsets[k] * half, y + rayX[i] * offsets[k] * half);
-				alongCrest[i] = std::max(sum / 9.0f, 0.0f) * metresPerUnit;
+				float sum = 0.0f, total = 0.0f;
+				for (int k = 0; k < 5; ++k) {
+					const float fx = x - rayY[i] * offsets[k] * half, fy = y + rayX[i] * offsets[k] * half;
+					sum += weights[k] * bilinear(wetDepth, fx, fy);
+					total += weights[k] * bilinear(wetMask, fx, fy);
+				}
+				alongCrest[i] = (total > 1e-4f ? sum / total : std::max(depth[i], 0.0f)) * metresPerUnit;
 			}
-			// From the open water in: each texel after the ones seaward of it.
+			// In order of arrival: each texel after the ones its waves came from. Over deeper water the least depth crossed
+			// relaxes back towards the depth here within a couple of wavelengths: a bore that broke on a rock or a small
+			// shoal decays and the wave re-forms behind it (wave reformation on barred beaches), where carried all the
+			// way in it drew as a long straight streak of broken water behind every rock.
+			std::vector<uint32_t> inward(seaward);
+			std::sort(inward.begin(), inward.end(), [&](uint32_t a, uint32_t b) { return arrival[a] < arrival[b]; });
 			std::vector<uint8_t> done(n, 0);
-			for (auto it = seaward.rbegin(); it != seaward.rend(); ++it) {
-				const uint32_t i = *it;
+			for (const uint32_t i : inward) {
 				float crossed = 0.0f;
 				float value = alongCrest[i];
-				if (InterpolateDone(field->crestDepth, done, w, h, static_cast<float>(i % w) - rayX[i], static_cast<float>(i / w) - rayY[i], crossed))
-					value = std::min(value, crossed);
+				if (InterpolateDone(field->crestDepth, done, w, h, static_cast<float>(i % w) - rayX[i], static_cast<float>(i / w) - rayY[i], crossed)) {
+					const float wavelength = speed[i] * static_cast<float>(TwoPi) / omega * static_cast<float>(UnitsPerMetre);
+					const float recover = std::min(in.step / std::max(2.0f * wavelength, in.step), 1.0f);
+					value = std::min(value, crossed + std::max(value - crossed, 0.0f) * recover);
+				}
 				field->crestDepth[i] = value;
 				done[i] = 1;
 			}
-			// Neighbouring rays that crossed different shoals carry different minima: the stage, and with it a breaker's
-			// curl, would jump along the crest where they meet. Smoothed over ~5 m, as the slope is.
-			Blur(field->crestDepth, w, h, 3);
+			// Neighbouring rays that crossed different shoals carry different minima, all the way in: the stage would jump
+			// along the crest where they meet, and the breaker end in a straight cut that runs in along the rays. A
+			// breaking section peels along its crest over a wavelength or more, so the minimum is averaged along the crest
+			// (across the ray, never along it, so the bars the waves cross keep their place) over a wavelength and a half
+			// each way, twice over, and over the water only (land would pull it shallow at every headland).
+			std::vector<float> wet(n, 0.0f);
+			for (const uint32_t i : seaward)
+				wet[i] = 1.0f;
+			constexpr int Taps = 9;
+			for (int pass = 0; pass < 2; ++pass) {
+				std::vector<float> weighted(n, 0.0f);
+				for (const uint32_t i : seaward)
+					weighted[i] = field->crestDepth[i];
+				for (const uint32_t i : seaward) {
+					const float x = static_cast<float>(i % w);
+					const float y = static_cast<float>(i / w);
+					const float wavelength = speed[i] * static_cast<float>(TwoPi) / omega * static_cast<float>(UnitsPerMetre);
+					const float half = std::max(1024.0f, 1.5f * wavelength) / in.step;
+					float sum = 0.0f, total = 0.0f;
+					for (int k = 0; k < Taps; ++k) {
+						const float o = 2.0f * k / (Taps - 1) - 1.0f;  // -1..1 along the crest
+						const float g = std::exp(-2.0f * o * o);       // Gaussian, sigma half the reach
+						const float fx = x - rayY[i] * o * half, fy = y + rayX[i] * o * half;
+						sum += g * bilinear(weighted, fx, fy);
+						total += g * bilinear(wet, fx, fy);
+					}
+					field->crestDepth[i] = total > 1e-4f ? std::max(sum / total, 0.0f) : field->crestDepth[i];
+				}
+			}
+			// Where two families of rays meet (off an islet, at a corner of the coast) the minima they carried differ, and
+			// the along-crest average reaches across the meeting line only as far as the crest runs along it: the
+			// breaking switched on and off across a straight line with corners. Smoothed every way over ~6 m.
+			for (int pass = 0; pass < 12; ++pass)
+				field->crestDepth = SmoothReached(field->crestDepth, reached, w, h);
 		}
 		if (cancelled())
 			return nullptr;
@@ -533,43 +787,54 @@ namespace PBRWaterModel
 				field->exposure[i] = Smoothstep(2.5f, 3.5f, std::log10(std::max(fetchMetres, 1.0f)));
 			}
 		}
-		// Diffraction fills the shadow behind a headland over tens of metres (sqrt(lambda r)), where the ray-marched fetch
-		// has razor edges: the exposure is averaged over the water within ~50 m (on a quarter-resolution copy), so a lee
-		// shore close to open water still sees some swell and unreachable water (a lake, a stream) sees none.
+		// Diffraction fills the shadow behind a headland over tens of metres (sqrt(lambda r)), where the ray-marched
+		// fetch has razor edges along the swell direction: averaged over the water within ~50 m, a lee shore close to
+		// open water still sees some of the swell; water it can never reach (a lake, a stream) sees none.
+		AverageWide(field->exposure, reached, w, h, 48);
+
+		// Shelter: the shore waves are as big as the open water behind them along the way they arrive. Looking back from
+		// each point against its waves' travel, the distance to the first land, over a narrow cone (three sight lines,
+		// 15 degrees apart, the middle one counting double): a wave reaching the side wall of a cove has come across the
+		// cove from the opposite wall, metres away; one reaching the cove's head came through its mouth from the open sea,
+		// as did one breaking on a headland's tip; the landward face of an islet looks back at the mainland. Wave growth
+		// over a fetch goes as its square root (fetch-limited seas) and the swell bends into a shadow only as diffracted
+		// energy, a fraction of the incident height (Silvester and Lim's diffraction coefficient), so the height goes as
+		// sqrt(open distance / ShelterOpen), never below ShelterFloor.
 		{
-			constexpr uint32_t Down = 4;
-			const uint32_t lw = (w + Down - 1) / Down;
-			const uint32_t lh = (h + Down - 1) / Down;
-			std::vector<float> sum(static_cast<size_t>(lw) * lh, 0.0f), weight(static_cast<size_t>(lw) * lh, 0.0f);
-			for (uint32_t y = 0; y < h; ++y) {
-				for (uint32_t x = 0; x < w; ++x) {
-					const size_t i = static_cast<size_t>(y) * w + x;
-					if (!reached[i])
-						continue;
-					const size_t j = static_cast<size_t>(y / Down) * lw + x / Down;
-					sum[j] += field->exposure[i];
-					weight[j] += 1.0f;
+			constexpr float ShelterOpen = 400.0f * static_cast<float>(UnitsPerMetre);
+			constexpr float ShelterFloor = 0.12f;
+			const float turn = 15.0f * std::numbers::pi_v<float> / 180.0f;
+			const float ct = std::cos(turn), st = std::sin(turn);
+			const int maxSteps = static_cast<int>(std::ceil(ShelterOpen / in.step));
+			field->shelter.assign(n, 1.0f);
+			auto openAlong = [&](uint32_t i, float dx, float dy) {
+				float x = static_cast<float>(i % w) + 0.5f, y = static_cast<float>(i / w) + 0.5f;
+				for (int s = 1; s <= maxSteps; ++s) {
+					x += dx;
+					y += dy;
+					if (x < 0.0f || y < 0.0f || x >= static_cast<float>(w) || y >= static_cast<float>(h))
+						return ShelterOpen;  // out of the field: the open sea it was traced from
+					if (land[static_cast<size_t>(y) * w + static_cast<size_t>(x)])
+						return static_cast<float>(s) * in.step;
 				}
+				return ShelterOpen;
+			};
+			for (uint32_t i = 0; i < n; ++i) {
+				if (!reached[i] || !water[i])
+					continue;
+				// Back against the travel (the ray points shorewards).
+				const float bx = -rayX[i], by = -rayY[i];
+				const float length = std::sqrt(bx * bx + by * by);
+				if (length < 1e-4f)
+					continue;
+				const float ux = bx / length, uy = by / length;
+				const float open = (2.0f * openAlong(i, ux, uy) + openAlong(i, ux * ct - uy * st, ux * st + uy * ct) + openAlong(i, ux * ct + uy * st, -ux * st + uy * ct)) / 4.0f;
+				field->shelter[i] = std::max(std::sqrt(std::min(open / ShelterOpen, 1.0f)), ShelterFloor);
 			}
-			Blur(sum, lw, lh, 48);
-			Blur(weight, lw, lh, 48);
-			for (uint32_t y = 0; y < h; ++y) {
-				for (uint32_t x = 0; x < w; ++x) {
-					const size_t i = static_cast<size_t>(y) * w + x;
-					if (!reached[i])
-						continue;
-					// Bilinear between the quarter-resolution texel centres.
-					const float fx = std::clamp((static_cast<float>(x) + 0.5f) / Down - 0.5f, 0.0f, static_cast<float>(lw - 1));
-					const float fy = std::clamp((static_cast<float>(y) + 0.5f) / Down - 0.5f, 0.0f, static_cast<float>(lh - 1));
-					const uint32_t x0 = std::min(static_cast<uint32_t>(fx), lw > 1 ? lw - 2 : 0u);
-					const uint32_t y0 = std::min(static_cast<uint32_t>(fy), lh > 1 ? lh - 2 : 0u);
-					const float tx = fx - static_cast<float>(x0);
-					const float ty = fy - static_cast<float>(y0);
-					const size_t texel = static_cast<size_t>(y0) * lw + x0;
-					const float average = Bilinear(sum, texel, lw, tx, ty) / std::max(Bilinear(weight, texel, lw, tx, ty), 1e-4f);
-					field->exposure[i] = std::clamp(average, 0.0f, 1.0f);
-				}
-			}
+			if (cancelled())
+				return nullptr;
+			// Over ~20 m: the sight lines step from one land texel to the next.
+			AverageWide(field->shelter, reached, w, h, 6);
 		}
 
 		// Room for the wave train: the water must be a fair part of a wavelength across for the fronts to read as waves, so
@@ -637,21 +902,39 @@ namespace PBRWaterModel
 			}
 		}
 
-		// The train fades out where the fronts disagree: fronts meeting head-on average to ~0, at right angles to 0.71.
-		// It is gone well before the line where the directions flip, since its orbits run along the direction. Water no
-		// front reached has none either (it would rise and fall in step everywhere).
-		for (size_t i = 0; i < n; ++i) {
-			if (water[i])
-				field->room[i] *= reached[i] ? Smoothstep(0.75f, 0.95f, fronts[i]) : 0.0f;
+		// The train fades out only where the fronts meet nearly head-on (mid-channel, behind an island): averaged rays
+		// meeting head-on come to ~0, at right angles to 0.71. There the direction flips within a texel, and the bilinear
+		// read of two opposing slownesses and every term read along the direction jumps, so the local factor takes it to
+		// zero over the ~7 m the fronts are smoothed over. Fronts meeting at an angle keep it: the direction turns with
+		// the crests there (above). The fade runs along the crests, so it is also spread over ~10 m of water, the way a
+		// breaking section dies out at its shoulder, but not within a wavelength of the waterline: a cove's beach,
+		// where the rays from its two sides meet, gets its surf.
+		{
+			std::vector<float> coherent(n, 0.0f);
+			for (size_t i = 0; i < n; ++i)
+				coherent[i] = water[i] && reached[i] ? Smoothstep(0.1f, 0.4f, fronts[i]) : 0.0f;
+			AverageWide(coherent, water, w, h, 6);
+			for (size_t i = 0; i < n; ++i) {
+				if (!water[i])
+					continue;
+				if (!reached[i]) {
+					field->room[i] = 0.0f;
+					continue;
+				}
+				const float wavelength = static_cast<float>(TwoPi) / Wavenumber(omega, std::max(depth[i] * metresPerUnit, 0.5f));
+				const float offshore = Smoothstep(1.0f, 2.0f, std::min(waterDistance[i], 1.0e7f) * metresPerUnit / wavelength);
+				field->room[i] *= (1.0f + (coherent[i] - 1.0f) * offshore) * Smoothstep(0.05f, 0.25f, fronts[i]);
+			}
 		}
 
-		// Up the beach the travel times, directions and exposure are those of the waterline the inland ray leaves from,
+		// Up the beach the travel times, directions, exposure and age are those of the waterline the inland ray leaves from,
 		// so the swash on a stretch of beach follows the crests that reach it.
 		{
 			std::vector<uint8_t> done(reached);
 			std::vector<std::vector<float>*> carried = { &field->travelTime, &field->slownessX, &field->slownessY };
 			carried.push_back(&field->exposure);
 			carried.push_back(&field->room);
+			carried.push_back(&field->age);
 			for (const uint32_t i : inland) {
 				const float x = static_cast<float>(i % w) - rayX[i];
 				const float y = static_cast<float>(i / w) - rayY[i];
@@ -674,72 +957,61 @@ namespace PBRWaterModel
 			}
 		}
 
-		// Beach slope at the waterline (bed smoothed over ~10 m), carried out along the rays and up the beach, so the
-		// whole surf and swash zone of a beach shares one slope.
+		// Bed slope (smoothed over ~10 m) where each point is: a breaker's Iribarren number is the slope of the bed it
+		// breaks over (Battjes 1974), so a rock face makes the water at its foot surge and leaves the flat in front of it
+		// alone. Copied out along the rays, the waterline's slope would carry a cliff's across a whole cove.
 		{
 			std::vector<float> smooth(bed);
 			Blur(smooth, w, h, 4);
-			std::vector<float> local(n, 1.0f);
+			field->slope.assign(n, 1.0f);
 			const std::vector<uint8_t> all(n, 1);
 			for (uint32_t y = 0; y < h; ++y) {
 				for (uint32_t x = 0; x < w; ++x) {
 					float gx = 0.0f, gy = 0.0f;
 					if (Gradient(smooth, all, w, h, static_cast<int>(x), static_cast<int>(y), gx, gy))
-						local[static_cast<size_t>(y) * w + x] = std::sqrt(gx * gx + gy * gy) / in.step;
+						field->slope[static_cast<size_t>(y) * w + x] = std::sqrt(gx * gx + gy * gy) / in.step;
 				}
-			}
-			field->slope.assign(n, 1.0f);
-			std::vector<uint8_t> done(n, 0);
-			for (size_t i = 0; i < n; ++i) {
-				if ((water[i] && waterDistance[i] <= in.step) || (land[i] && landDistance[i] <= in.step)) {
-					field->slope[i] = local[i];
-					done[i] = 1;
-				}
-			}
-			auto carry = [&](const std::vector<uint32_t>& order, float sign) {
-				for (const uint32_t i : order) {
-					if (done[i])
-						continue;
-					float value = 0.0f;
-					const float x = static_cast<float>(i % w) + sign * rayX[i];
-					const float y = static_cast<float>(i / w) + sign * rayY[i];
-					field->slope[i] = InterpolateDone(field->slope, done, w, h, x, y, value) ? value : local[i];
-					done[i] = 1;
-				}
-			};
-			carry(seaward, 1.0f);
-			carry(inland, -1.0f);
-			for (size_t i = 0; i < n; ++i) {
-				if (!done[i])
-					field->slope[i] = local[i];
 			}
 		}
 
-		// Slope, exposure and room are copied along rays, so they jump where rays from different shores meet (and the
-		// room's disc sweep draws octagons); they gate the surf, swash and foam, so they are smoothed over ~4 m.
-		Blur(field->slope, w, h, 4);
+		// The exposure and the room are copied along rays and propagated texel by texel, so they jump where rays from
+		// different stretches of shore meet (and the room's disc sweep draws octagons). They gate the surf, the swash and
+		// the foam, so they are smoothed over ~4 m.
+		// The slope decides whether a breaker plunges or spills, and so its curl and splash-up: spread over ~25 m, as the
+		// breaking itself is (crestDepth, room), so neither switches on and off along a crest.
+		AverageWide(field->slope, std::vector<uint8_t>(n, 1), w, h, 12);
 		Blur(field->exposure, w, h, 4);
 		Blur(field->room, w, h, 4);
 
-		// The crests' offset along the coast: smooth noise at the nearest point of the waterline, a few wavelengths across
-		// and under a wave of offset, so each stretch of shore sees the crests at its own time (Fluid Flux's
-		// MF_CoastlineOffsets).
-		const float L0 = G * static_cast<float>(TwoPi) / (in.omega * in.omega) * static_cast<float>(UnitsPerMetre);
-		field->along.assign(n, 0.0f);
-		for (uint32_t y = 0; y < h; ++y) {
-			for (uint32_t x = 0; x < w; ++x) {
-				const size_t i = static_cast<size_t>(y) * w + x;
+
+		// How fast the crests' direction turns (1/unit), for their forward lean: a surface carried `forward` along a
+		// direction that turns folds over once forward |grad dir| reaches 1, and where fronts from two shores meet the
+		// direction turns within a texel (a crease through the curl). The direction is PBRWater::SampleShore's (shortened
+		// where the fronts cancel). Held at the largest turn within the lean's own reach (~20 m) and then smoothed, so the
+		// hold on the lean changes slowly: a lean that changes quickly folds the surface just as well.
+		{
+			const float deepSlowness = std::max(in.omega, 1e-3f) / G;
+			std::vector<float> dirX(n), dirY(n);
+			std::vector<uint8_t> wet(n);
+			for (size_t i = 0; i < n; ++i) {
 				const float sx = field->slownessX[i], sy = field->slownessY[i];
-				const float slowness = std::sqrt(sx * sx + sy * sy);
-				const float reach = slowness > 1e-6f ? field->distance[i] / slowness : 0.0f;
-				const float coastX = in.minX + x * in.step - sx * reach;
-				const float coastY = in.minY + y * in.step - sy * reach;
-				const float coarse = ValueNoise(coastX / (4.0f * L0), coastY / (4.0f * L0));
-				const float fine = ValueNoise(coastX / (1.7f * L0) + 17.1f, coastY / (1.7f * L0) + 17.1f);
-				field->along[i] = 0.6f * (coarse * 0.67f + fine * 0.33f - 0.5f);
+				const float s = std::max(std::sqrt(sx * sx + sy * sy), deepSlowness);
+				dirX[i] = -sx / s;
+				dirY[i] = -sy / s;
+				wet[i] = std::isfinite(field->level[i]);
 			}
+			field->turn.assign(n, 0.0f);
+			for (uint32_t y = 0; y < h; ++y) {
+				for (uint32_t x = 0; x < w; ++x) {
+					float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+					if (Gradient(dirX, wet, w, h, static_cast<int>(x), static_cast<int>(y), ax, ay) && Gradient(dirY, wet, w, h, static_cast<int>(x), static_cast<int>(y), bx, by))
+						field->turn[static_cast<size_t>(y) * w + x] = std::sqrt(ax * ax + ay * ay + bx * bx + by * by) / in.step;
+				}
+			}
+			const int reach = std::max(1, static_cast<int>(std::ceil(20.0f * static_cast<float>(UnitsPerMetre) / in.step)));
+			MaxFilter(field->turn, w, h, reach);
+			Blur(field->turn, w, h, 4);
 		}
-		Blur(field->along, w, h, 4);
 		field->PackForGpu();
 		return field;
 	}
@@ -751,21 +1023,23 @@ namespace PBRWaterModel
 			return;
 		gpuTimes.resize(count * 4);
 		gpuRays.resize(count * 4);
-		gpuRoom.resize(count * 2);
+		gpuRoom.resize(count * 4);
 		auto half = [](float v) { return DirectX::PackedVector::XMConvertFloatToHalf(v); };
 		const bool crest = crestDepth.size() == count;
 		for (size_t i = 0; i < count; ++i) {
 			gpuTimes[i * 4 + 0] = travelTime[i];
 			gpuTimes[i * 4 + 1] = distance[i];
-			gpuTimes[i * 4 + 2] = along[i];
+			gpuTimes[i * 4 + 2] = age[i];
 			// No water in reach: a sentinel the shaders test for (NaN would spread through the bilinear filter).
 			gpuTimes[i * 4 + 3] = std::isfinite(level[i]) ? level[i] : -1.0e9f;
 			gpuRays[i * 4 + 0] = half(slownessX[i]);
 			gpuRays[i * 4 + 1] = half(slownessY[i]);
 			gpuRays[i * 4 + 2] = half(slope[i]);
 			gpuRays[i * 4 + 3] = half(exposure[i]);
-			gpuRoom[i * 2 + 0] = half(room[i]);
-			gpuRoom[i * 2 + 1] = half(crest ? crestDepth[i] : 0.0f);
+			gpuRoom[i * 4 + 0] = half(room[i]);
+			gpuRoom[i * 4 + 1] = half(crest ? crestDepth[i] : 0.0f);
+			gpuRoom[i * 4 + 2] = half(shelter.size() == count ? shelter[i] : 1.0f);
+			gpuRoom[i * 4 + 3] = half(turn.size() == count ? turn[i] : 0.0f);
 		}
 	}
 }

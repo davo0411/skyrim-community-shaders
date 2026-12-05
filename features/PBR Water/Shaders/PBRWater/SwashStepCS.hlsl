@@ -29,13 +29,13 @@ cbuffer SwashStepCB : register(b0)
 	float Dt;         // s, this step
 	float2 Origin;    // absolute position of the grid corner (units)
 	float TexelSize;  // units
-	float Pad0;
+	float FoamDt;     // s: the frame's time on its first step, which grows and fades the foam (0 on the others)
 	float4 Pad1;
 };
 
 Texture2D<float4> Source : register(t0);  // the state before the step
-Texture2D<float4> Prep : register(t1);    // ShoreFoamCS: x bed (m), y incoming share, z outgoing share, w train level (m)
-Texture2D<float4> Stage : register(t2);   // ShoreFoamCS: yz travel direction, w foam
+Texture2D<float4> Prep : register(t1);    // ShoreFoamCS: x bed (m above the still water), y incoming share, z outgoing share, w the train's level (m)
+Texture2D<float4> Stage : register(t2);   // ShoreFoamCS: yz the waves' direction of travel, w the breakers' foam growth
 RWTexture2D<float4> Target : register(u0);
 
 static const float G = PBRWater::GravityMetres;
@@ -48,12 +48,34 @@ static const float Manning = 0.02;
 static const float Infiltration = 0.001;
 /// Lifetime of foam stranded on the sand (s).
 static const float StrandedLifetime = 2.5;
-/// A bore's dense foam thins to the lingering share of full cover within RollerLifetime (s); what lingers fades over
-/// LingerLifetime.
-static const float RollerLifetime = 0.4;
-static const float LingerShare = 0.5;
-static const float LingerLifetime = 12.0;
-/// Time constant of the hand-over to the train's waves (s).
+
+/// The share of the water a bore's whitewater leaves covered once its bubble plume has degassed: the surf's residual
+/// foam, rafts and streaks that the backwash and the next uprush carry about (the whitecap's stage B, Callaghan et al.
+/// 2012; a surf zone's foam lingers far longer than an open-sea whitecap's).
+static const float ResidualFoamShare = 0.35;
+/// How long the residual foam lasts (s, e-folding).
+static const float ResidualFoamLifetime = 6.0;
+
+/**
+ * The surf's foam over the frame, on its first step. Grows by Foam Amount times `growth` (PBRWater::BiasedJacobian)
+ * every 1/60 s, as the open sea's (OceanAssembleCS). Fades in two stages: the fresh whitewater over ResidualFoamShare
+ * by the open sea's Foam Fade Rate (the plume degassing), what is left over ResidualFoamLifetime. With the open sea's
+ * rule alone the foam was gone ~0.4 s after each bore, so only the live swash front was ever white: a thin bright line
+ * round every shore. On the sand the sheet drains it too.
+ * @param depth the water here (m)
+ */
+float EvolveFoam(float foam, float growth, float depth)
+{
+	[branch] if (FoamDt <= 0.0) return foam;
+	float steps = FoamDt * 60.0;
+	foam = saturate(foam);
+	float residual = min(foam, ResidualFoamShare);
+	foam = (foam - residual) * exp(-PBRWater::Foam1.y * steps) + residual * exp(-FoamDt / ResidualFoamLifetime);
+	if (depth < 0.003)
+		foam *= exp(-FoamDt / StrandedLifetime);
+	return min(foam + PBRWater::Foam1.z * steps * growth, 1.0);
+}
+/// How quickly the simulation takes the train's waves in the hand-over (s).
 static const float HandOverTime = 0.08;
 /// No ground: a wall (ShoreFoamCS).
 static const float Wall = 100.0;
@@ -245,8 +267,12 @@ float4 ContinuityAt(int2 c)
 		return 0.0;
 	float3 stage = Stage.Load(int3(c, 0)).yzw;
 
-	// Where the train alone is the water, the state is the train's: its level, and the white water it carries.
-	[branch] if (prep.z > 0.999) return float4(TrainState(bed, prep.w).x, s.yz, stage.z);
+	// Where the train alone is the water, the state is the train's level; its breakers' foam builds up where it is made.
+	[branch] if (prep.z > 0.999)
+	{
+		float trainDepth = TrainState(bed, prep.w).x;
+		return float4(trainDepth, s.yz, EvolveFoam(s.w, stage.z, trainDepth));
+	}
 
 	float4 sW = LoadMoved(c - int2(1, 0));
 	float4 sS = LoadMoved(c - int2(0, 1));
@@ -269,8 +295,10 @@ float4 ContinuityAt(int2 c)
 	float depth = max(s.x - (Dt / dx) * (qE - qW + qN - qS), 0.0);
 	float foam = max(s.w - (Dt / dx) * (fE - fW + fN - fS), 0.0);
 
-	// A bore makes foam: water converging hard across a step in its level is breaking. Gated by the step, since a thin
-	// sheet's edge and the last of the backwash converge without a bore.
+	// A bore makes foam: where the water runs together hard across a step in its depth, it is breaking (the shock of
+	// the shallow water equations is the bore's roller). Gated by the step, since a thin sheet's edge and the last of
+	// the backwash also converge without a bore. Its share breaking is the surface's compression: the Jacobian
+	// 1 - breaking under the open sea's rule (PBRWater::BiasedJacobian).
 	float converging = -(s.y - sW.y + s.z - sS.z);
 	// The step is in the level between wet cells (depth alone steps with every sloping bed); a dry cell's level is its
 	// ground.
@@ -281,25 +309,22 @@ float4 ContinuityAt(int2 c)
 	float levelS = sS.x > 0.01 ? sS.x + LoadPrep(c - int2(0, 1)).x : level;
 	float jump = s.x > 0.01 ? max(abs(levelE - levelW), abs(levelN - levelS)) : 0.0;
 	float breaking = saturate(4.0 * converging / max(sqrt(G * depth), 0.3) - 0.2) * smoothstep(0.02, 0.08, jump);
-	foam = max(foam, breaking);
 
 	// Sand above the still water soaks the sheet up; below it the ground is saturated.
 	if (bed > 0.0)
 		depth = max(depth - Infiltration * Dt, 0.0);
 
-	// The roller's dense foam thins quickly to what lingers; the sand drains what is stranded on it.
-	float lingering = min(foam, LingerShare);
-	foam = lingering * exp(-Dt / (depth < 0.003 ? StrandedLifetime : LingerLifetime)) + (foam - lingering) * exp(-Dt / RollerLifetime);
-
-	// The depth takes the train's incoming invariant, the foam its white water.
+	// The hand-over: the depth takes the train's incoming invariant with the velocity (the momentum pass).
 	[branch] if (bed < 0.0 && prep.y + prep.z > 0.0)
 	{
 		float along = 0.5 * ((s.y + sW.y) * stage.x + (s.z + sS.z) * stage.y);
 		depth = HandOver(along, depth, bed, prep.w, prep.y, prep.z).y;
-		foam = max(foam, stage.z * prep.y);
 	}
 
-	// Non-finite values would spread over the grid: the cell goes to rest.
+	// The foam grows where the bores and the train's breakers make it, and fades, as the open sea's.
+	foam = EvolveFoam(foam, max(max(0.0, PBRWater::Foam1.x - (1.0 - breaking)), stage.z), depth);
+
+	// A non-finite value would spread over the grid: the cell at rest.
 	float4 next = float4(depth, s.yz, min(foam, 1.0));
 	if (!all(abs(next) < 1e30))
 		next = float4(max(-bed, 0.0), 0.0, 0.0, 0.0);

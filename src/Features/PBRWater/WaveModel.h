@@ -145,14 +145,14 @@ namespace PBRWaterModel
 	 */
 	struct ShoreTuning
 	{
-		float shortestPeriod = 2.5f;  ///< s: the shore train's periods, within which it follows the sea
-		float longestPeriod = 3.5f;
-		float trainCycles = 7.0f;   ///< how many waves out from the shore the train reaches, fading in over the outer half
+		float trainCycles = 7.0f;   ///< how many deep-water wavelengths out from the shore at least the train is born (ShoreInputs::trainCycles)
 		float setVariation = 1.0f;  ///< how much one wave's height varies from the next: ShoreSet (0 all alike, 1 Rayleigh in groups)
 		float crestLength = 5.0f;   ///< mean crest length in deep wavelengths: ShoreCrestLength
 		float crestWobble = 0.35f;  ///< how far the crests bend and drift along the coast (waves): ShoreWobble
-		float whelps = 0.6f;        ///< height of an undular bore's trailing crests relative to the bore: ShoreWhelps
 	};
+	/// The periods (s) within which the shore train follows the sea's: the ones whose trains fit Skyrim's compressed beds.
+	inline constexpr float ShoreShortestPeriod = 2.5f;
+	inline constexpr float ShoreLongestPeriod = 3.5f;
 	/// No wave is steeper than this height over wavelength (Miche 1944). Mirrored by PBRWater::ShoreSteepestWave.
 	inline constexpr float ShoreSteepestWave = 0.142f;
 	/// The wave clock wraps after this many waves: the number of a wave picks its height, so it must outlast a set.
@@ -194,9 +194,8 @@ namespace PBRWaterModel
 		float setVariation = 1.0f;    ///< ShoreTuning::setVariation
 		float crestLength = 5.0f;     ///< ShoreTuning::crestLength
 		float crestWobble = 0.35f;    ///< ShoreTuning::crestWobble
-		float whelps = 0.6f;          ///< ShoreTuning::whelps
 		float deepLength = 1.0f;      ///< deep-water wavelength g T^2 / (2 pi) (units)
-		float seaOmega = 1.0f;        ///< angular frequency of the dominant sea itself (rad/s), eased: the shore periods are held short, the run-up is not
+		float seaOmega = 1.0f;        ///< angular frequency of the dominant sea itself (rad/s), eased
 		float seaLength = 1.0f;       ///< the dominant sea's deep-water wavelength (units), for the run-up
 		float maxRunup = 0.0f;        ///< how far above the still water the swash can reach (units), for bounds
 		/// Wave clock (rad, wrapped after ShoreClockCycles waves): integrated frame by frame (phase += omega dt), so a changing period never moves the crests.
@@ -261,7 +260,8 @@ namespace PBRWaterModel
 		std::vector<float> bed;                                    ///< absolute terrain z (NaN: unknown, taken as deep water)
 		std::vector<float> level;                                  ///< absolute still water z (NaN: no water in reach)
 		float omega = 1.0f;                                        ///< angular frequency of the shore waves (rad/s)
-		float swellDirection = 0.0f;                               ///< direction the swell travels towards (rad), for the exposure
+		float swellDirection = 0.0f;                               ///< direction the swell travels towards (rad): the waves' direction in the open sea, and the exposure's
+		float trainCycles = 7.0f;                                  ///< the waves are born no nearer the shore than this many deep-water wavelengths
 		std::shared_ptr<const FetchField> fetch;                   ///< open water upwind (null: every shore is open to the sea)
 		float fetchScale = 1.0f;                                   ///< multiplies the baked fetch (Skyrim's compressed distances)
 		float seaLevel = std::numeric_limits<float>::quiet_NaN();  ///< the worldspace's sea level (absolute z; NaN: unknown): only water at it sees the swell
@@ -271,15 +271,17 @@ namespace PBRWaterModel
 	 * @brief The coastline map around the player (CPU, worker thread; uploaded to the GPU): Fluid Flux 2's coastline map
 	 * (distance to the coast, direction, intensity), built from the real terrain and water levels instead of baked.
 	 *
-	 * The shore waves' phase runs with the time tau they take to reach the waterline: tau solves the eikonal
-	 * |grad tau| = 1 / c(h) (fast sweeping, Zhao 2005) from the waterline outwards, with c the waves' phase speed in the
-	 * local depth, so the crests run parallel to the shore, slow down and close up over the shoals, turn towards the depth
-	 * contours and wrap into bays. grad tau gives the direction they travel in (down it) and, times omega, their
-	 * wavenumber. Where fronts from different stretches of shore meet the room drops and the open sea carries the waves
-	 * (Fluid Flux's coastline mask), as it does where the water is too narrow for them. The signed distance to the
-	 * waterline finds the nearest point of the coast, the beach slope there decides between breaking and surging, and the
-	 * exposure says how open the water is to the swell. Up the beach the direction, exposure and room of the waterline the
-	 * inland ray leaves from are carried, for the swash.
+	 * The waves are born in the open sea as the swell, a plane wave along its direction, in deep water at least
+	 * ShoreInputs::trainCycles wavelengths from any shore (or, in water no open sea reaches, where it is deepest), and
+	 * their arrival time T solves the eikonal |grad T| = 1 / c(h) (fast sweeping, Zhao 2005) from there in, with c the
+	 * waves' phase speed in the local depth: the crests slow down, close up and turn towards the depth contours, wrap
+	 * round islands into their lee and reach every shore the sea reaches. The stored travel time is -T, so the crests
+	 * travel down it; its gradient gives their direction and, times omega, their wavenumber. They break where the depth
+	 * they reach is too little for them (crestDepth). Where fronts meet head-on the room drops and the open sea carries
+	 * the waves, as it does where the water is too narrow for them. The signed distance to the waterline finds the
+	 * nearest point of the coast, the beach slope there decides between breaking and surging, and the exposure says how
+	 * open the water is to the swell. Up the beach the direction, exposure, room and age of the waterline the inland ray
+	 * leaves from are carried, for the swash.
 	 */
 	struct ShoreField
 	{
@@ -287,24 +289,28 @@ namespace PBRWaterModel
 		float minX = 0.0f, minY = 0.0f, step = 128.0f;
 		float omega = 1.0f;             ///< angular frequency the travel times were traced for (rad/s)
 		float swellDirection = 0.0f;    ///< direction the exposure was measured along (rad)
-		std::vector<float> travelTime;  ///< time tau to the waterline (s); up the beach the waterline's (~0)
+		std::vector<float> travelTime;  ///< -T, the arrival time negated (s): the crests are its isolines and travel down it; up the beach the waterline's
 		std::vector<float> distance;    ///< signed distance to the waterline (units): > 0 in the water, < 0 up the beach
-		std::vector<float> along;       ///< offset of the crests along the coast (wave cycles): each stretch of shore sees them at its own time
+		std::vector<float> age;         ///< how long the waves here have travelled since they were born (s): the train grows in over its first wave
 		std::vector<float> slownessX;   ///< grad tau (s/m, seaward): the waves travel down it, |grad tau| = 1 / c; up the beach the waterline's
 		std::vector<float> slownessY;
 		std::vector<float> slope;     ///< beach slope (tan) at the waterline, carried out along the rays and up the beach
 		std::vector<float> exposure;  ///< 0..1 how open the water is to the swell (open water upwind along its direction)
 		std::vector<float> room;      ///< 0..1 room for the wave train: the water's width against the wavelength, and coherent fronts
+		std::vector<float> shelter;   ///< 0.12..1 the shore waves' height for how far open water reaches back along their arrival: small in coves and behind islets
 		/// The depth a wave whose crest stands here answers to (m): averaged along the crest, and never more than the
 		/// least it crossed on its way in from the sea, so a wave that has broken stays broken (0 up the beach).
 		std::vector<float> crestDepth;
+		/// How fast the crests' direction turns (1/unit): |grad| of the direction, the largest within the forward lean's
+		/// reach (~20 m) and smoothed. The lean is held under half its inverse (ShoreWaveShape).
+		std::vector<float> turn;
 		std::vector<float> level;  ///< absolute still water z (NaN: no water in reach)
 
 		bool Valid() const { return width > 1 && height > 1 && level.size() == static_cast<size_t>(width) * height && travelTime.size() == level.size(); }
 
 		/// The field as the shaders' textures hold it (PBRWater::UploadShoreField), packed by the worker that built it so
-		/// the render thread only hands it to the driver: travel time, distance, along, level (float); slowness x and y,
-		/// slope, exposure (half); room, crest depth (half).
+		/// the render thread only hands it to the driver: travel time, distance, age, level (float); slowness x and y,
+		/// slope, exposure (half); room, crest depth, shelter, turn (half).
 		std::vector<float> gpuTimes;
 		std::vector<uint16_t> gpuRays;
 		std::vector<uint16_t> gpuRoom;
@@ -316,12 +322,14 @@ namespace PBRWaterModel
 			float travelTime = 0.0f;  ///< s
 			float phaseLag = 0.0f;    ///< omega tau (rad) at the frequency the field was traced for; blended from the field being replaced (WaveSnapshot::ShoreAt)
 			float distance = 0.0f;    ///< units
-			float along = 0.0f;       ///< wave cycles
+			float age = 0.0f;         ///< s
 			float slownessX = 0.0f;   ///< s/m
 			float slownessY = 0.0f;
 			float slope = 1.0f;
 			float exposure = 0.0f;
 			float room = 0.0f;
+			float shelter = 1.0f;
+			float turn = 0.0f;    ///< 1/unit
 			float weight = 0.0f;  ///< 0 outside the field (and fading out towards its border)
 		};
 		/** @brief Bilinear sample at absolute (x, y). */
@@ -414,6 +422,7 @@ namespace PBRWaterModel
 		std::shared_ptr<const ShoreField> shoreField;     ///< the coastline map around the player
 		std::shared_ptr<const ShoreField> shorePrevious;  ///< the map it replaces, while shoreBlend < 1
 		float shoreBlend = 1.0f;                          ///< 0..1 from shorePrevious's travel times to shoreField's
+		float shorePhaseOffset = 0.0f;                    ///< whole waves (rad) added to shorePrevious's phase so both agree at the player
 		double time = 0.0;                                ///< wave time (s), drives the GPU spectrum
 		double refX = 0.0, refY = 0.0, refZ = 0.0;        ///< reference camera (absolute units)
 		float windDirection = 0.0f;

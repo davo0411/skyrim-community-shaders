@@ -7,16 +7,23 @@
 
 // PBR Water - pixel shading helpers.
 //
-//   Surface : FFT wave normals filtered over the pixel footprint; the slope variance the filter averages away is
-//             recovered from mip-filtered second moments (LEAN mapping, Olano & Baker 2010; Bruneton et al. 2010) and
-//             folded into the GGX roughness, so distant water keeps its glitter energy instead of aliasing.
-//   Sun     : each point marches towards the sun through a heightfield of the displaced surface around the eye
-//             (PBRWater::UpdateSunMap). The water it crosses hides the sun's glint and attenuates the light reaching
-//             the foam and the water below; the crest glow reads its thickness.
-//   Wind    : micro-roughness from the local wind (Cox & Munk 1954): the lee of the upwind shore lies glassy and rain
-//             roughens the surface.
-//   Foam    : a coverage made where the waves break (PBRWater.hlsli), drawn with the baked foam texture (Foam.hlsli).
-//   Fresnel, extinction and in-scattering are in Optics.hlsli.
+//   Surface   : FFT wave normals, trilinear / anisotropically filtered over the pixel footprint; the
+//               slope variance the filter averages away is recovered from mip-filtered second moments
+//               (LEAN mapping, Olano & Baker 2010; Bruneton et al. 2010) and folded into the GGX
+//               roughness, so distant water keeps its glitter energy instead of aliasing.
+//   Interface : exact dielectric Fresnel (air/water IOR 1.333), including total internal
+//               reflection when seen from below (Snell's window).
+//   Volume    : Beer-Lambert transmittance along the refracted path, with extinction from the water
+//               form's shallow colour and visibility plus spatially varying sediment, light reaching
+//               the bottom attenuated by K_d, and in-scattering towards the body colour (Optics.hlsli).
+//   Scatter   : sunlight transmitted through thin wave crests (Optics.hlsli).
+//   Sun       : the waves shade themselves from the sun: each point marches towards it through a heightfield of the
+//               displaced surface around the eye (PBRWater::UpdateSunMap). The water it crosses hides the sun's glint
+//               and attenuates the light reaching the foam and the water below; the crest glow reads its thickness.
+//   Wind      : micro-roughness from the local wind (Cox & Munk 1954): the lee of the upwind shore lies
+//               glassy and rain roughens the surface.
+//   Foam      : the open sea's and the shore's Jacobian coverages (PBRWater.hlsli), drawn plainly (PBRWater/Foam.hlsli).
+// ============================================================================
 
 namespace PBRWater
 {
@@ -159,10 +166,9 @@ namespace PBRWater
 		return D * Vis * FresnelDielectric(VdotH, eta) * NdotL;
 	}
 
-	/// Size of the foam texture's tile (units): FoamPattern bakes PBRWaterFoam::BubblesPerTile large bubbles of 20 cm
-	/// across it, with bubbles 2.7 times smaller in the walls between them.
-	float FoamTile() { return Tune5.z * UnitsPerMetre * PBRWaterFoam::BubblesPerTile; }
-
+	// ------------------------------------------------------------------------
+	// Per-pixel surface
+	// ------------------------------------------------------------------------
 	struct SurfaceShading
 	{
 		float3 normal;
@@ -184,7 +190,9 @@ namespace PBRWater
 		float baseVariance;  // slope variance of the waves and the wind's ripples (ApplyDetail adds the detail maps')
 		float detailScale;   // strength of the vanilla detail normal maps here (ApplyDetail)
 		float fetchRatio;    // FetchHeightRatio of the fetch here
-		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam)
+		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam): EvaluateSurface leaves its coverage, ApplyFoamLace draws the lace
+		float2 laceXY;       // where the lace is read (WaveResult::laceXY)
+		float curl;          // 0..1 a breaker's curl shown here (WaveResult::curl): a thin sheet of water over the air in its tube
 		float crest;         // units above the still water the shore wave's crest stands here (ShoreTrain::crest)
 		float beach;         // 0..1 waves break on this shore (no surf or swash on rock faces and cliffs)
 		float breakStage;    // 0..1 how far the shore waves here have got with breaking (stirs up the bottom)
@@ -226,6 +234,7 @@ namespace PBRWater
 		{
 			waves.fftFoam = 0.0;
 			waves.breakerFoam = 0.0;
+			waves.aeration = 0.0;
 			waves.sheetFoam = 0.0;
 		}
 		o.ripple = 0.0;
@@ -249,10 +258,12 @@ namespace PBRWater
 		float windVariance = 0.5 * (WindMeanSquareSlope(wind) + RainMeanSquareSlope());
 		o.baseVariance = waves.slopeVariance + windVariance;
 		o.windSpeed = wind;
-		// The foam's coverages (PBRWater.hlsli), drawn together in Water.hlsl: the open sea's, the breakers' and the surf
-		// simulation's (swashFoam).
+		// The foam's coverages, drawn together in Water.hlsl: the open sea's and the shore's (breakerFoam: the breakers' now
+		// and what they and the bores have left on the water), both the Jacobian rule's (PBRWater::BiasedJacobian).
 		o.fftFoam = waves.fftFoam;
 		o.breakerFoam = waves.breakerFoam;
+		o.laceXY = waves.laceXY;
+		o.curl = saturate(waves.curl);
 		// The surf simulation per pixel (ComposeSurf): its sheet's edge is not linear across a triangle.
 		o.swashSurface = waves.sheetSurface;
 		o.swashDepth = waves.sheetDepth;
@@ -284,6 +295,15 @@ namespace PBRWater
 		o.crest = waves.crest;
 		o.waveDir = SafeNormalize(float3(lerp(Params1.xy, ctx.shore.direction, ctx.train), 0.0), float3(Params1.xy, 0.0)).xy;
 		return o;
+	}
+
+	/**
+	 * Breaks EvaluateSurface's shore foam coverage into its lace (ShoreFoamLace).
+	 * @param laceFootprint how far the lace's position (SurfaceShading::laceXY) moves to the next pixel (units)
+	 */
+	void ApplyFoamLace(inout SurfaceShading o, float laceFootprint)
+	{
+		o.breakerFoam = ShoreFoamLace(o.breakerFoam, o.laceXY, laceFootprint);
 	}
 
 	/**
@@ -333,6 +353,7 @@ namespace PBRWater
 	{
 		float footprint = max(length(ddx_fine(waveParam.xy)), length(ddy_fine(waveParam.xy)));
 		SurfaceShading o = EvaluateSurface(waveParam, footprint);
+		ApplyFoamLace(o, max(footprint, max(length(ddx_fine(o.laceXY)), length(ddy_fine(o.laceXY)))));
 		ApplyDetail(o, detailNormal, detailVariance);
 		return o;
 	}
@@ -396,12 +417,13 @@ namespace PBRWater
 #endif
 
 #if defined(PBRW_DEBUG)
-	/// Anti-aliased triangle edges from the geometry shader barycentrics.
+	/// Anti-aliased triangle edges from the geometry shader barycentrics, about half a pixel wide: the projected grid's
+	/// cells are a few pixels across, and wider lines filled them in.
 	float WireframeMask(float3 barycentric)
 	{
 		float3 d = fwidth(barycentric);
-		float3 a = smoothstep(0.0, d * 1.5, barycentric);
-		return 1.0 - min(a.x, min(a.y, a.z));
+		float3 a = smoothstep(0.0, d * 0.6, barycentric);
+		return 0.8 * (1.0 - min(a.x, min(a.y, a.z)));
 	}
 #endif
 }
