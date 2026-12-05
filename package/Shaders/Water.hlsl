@@ -1744,7 +1744,7 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, fl
 
 #				if defined(PBR_WATER)
 	// Clamp what one pixel can reflect: a sub-pixel glint the AA kernel misses must not bloom across the screen.
-	float lightDistribution = min(PBRWater::SpecularGGX(normal, -viewDirection, SunDir.xyz, roughness, 1.0 / PBRWater::WaterIOR, PBRWater::SunAngularRadius), 12.0) * PBRWater::Light0.w;
+	float lightDistribution = min(PBRWater::SpecularGGX(normal, -viewDirection, SunDir.xyz, roughness, PBRWater::SunAngularRadius), 12.0) * PBRWater::Light0.w;
 #				else
 	float lightDistribution;
 	if (UsePhysicalWaterReflections()) {
@@ -1980,7 +1980,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(PBR_WATER)
 		float pbrLightDistance = length(lightVector);
 		float3 lightColor = Color::PointLight(LightColor[lightIndex].xyz) * lightColorMul *
-		                    PBRWater::SpecularGGX(normal, -viewDirection, PBRWater::SafeNormalize(lightVector, normal), pbrRoughness, 1.0 / PBRWater::WaterIOR,
+		                    PBRWater::SpecularGGX(normal, -viewDirection, PBRWater::SafeNormalize(lightVector, normal), pbrRoughness,
 								PBRWater::EmitterAngularRadius(PBRWater::PointLightEmitterRadius(), pbrLightDistance)) *
 		                    PBRWater::Light1.w;
 #					else
@@ -2107,7 +2107,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(PBR_WATER)
 			pbrLightsShaded++;
 			float3 lightColor = Color::PointLight(light.color.xyz) * light.fade *
-			                    PBRWater::SpecularGGX(normal, -viewDirection, PBRWater::SafeNormalize(lightDirection, normal), pbrRoughness, 1.0 / PBRWater::WaterIOR,
+			                    PBRWater::SpecularGGX(normal, -viewDirection, PBRWater::SafeNormalize(lightDirection, normal), pbrRoughness,
 									PBRWater::EmitterAngularRadius(PBRWater::PointLightEmitterRadius(), lightDist)) *
 			                    PBRWater::Light1.w * intensityMultiplier;
 			// Water lights only with its specular lobe, which a lamp's reflection fills on a few pixels: the local
@@ -2141,7 +2141,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// camera and the surface the light crosses the same water as from above (Beer-Lambert with its extinction),
 	// scattering in the water's own colour.
 	float pbrCosUp = saturate(dot(viewDirection, normal));
-	float pbrReflected = PBRWater::FresnelDielectric(pbrCosUp, PBRWater::WaterIOR);
+	float pbrReflected = PBRWater::FresnelSchlickWater(pbrCosUp);
 	// The water's own light: the HP Water volume term along the view ray, sunlight and skylight entering through the surface.
 	float3 pbrSunIn = PBRWater::RefractedSunDirection(SunDir.xyz);
 	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow *

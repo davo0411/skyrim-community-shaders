@@ -21,20 +21,6 @@ namespace PBRWater
 {
 	static const float WaterIOR = 1.333;
 
-	/// Exact unpolarised Fresnel reflectance for a dielectric. `eta` = n_incident / n_transmitted.
-	/// Returns 1 under total internal reflection.
-	float FresnelDielectric(float cosI, float eta)
-	{
-		cosI = saturate(cosI);
-		float sinT2 = eta * eta * (1.0 - cosI * cosI);
-		if (sinT2 >= 1.0)
-			return 1.0;
-		float cosT = sqrt(1.0 - sinT2);
-		float rs = (eta * cosI - cosT) / (eta * cosI + cosT);
-		float rp = (cosI - eta * cosT) / (cosI + eta * cosT);
-		return 0.5 * (rs * rs + rp * rp);
-	}
-
 	/// Pure water's absorption (1/m) in the red, green and blue bands (Pope and Fry 1997; Smith and Baker 1981): no water,
 	/// however clear, takes less. Red is gone within a few metres, blue lasts tens.
 	static const float3 PureWaterAbsorption = float3(0.35, 0.06, 0.012);
