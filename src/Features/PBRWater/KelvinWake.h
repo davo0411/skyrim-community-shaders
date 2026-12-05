@@ -14,6 +14,13 @@ namespace PBRWaterWake
 	inline constexpr float Length = 30.0f;  ///< the pattern's reach behind the source (in 1 / k0): about five transverse waves
 	inline constexpr float Width = 15.0f;   ///< and to either side (the wedge's 19.47 degrees reaches k0 y = 10.6 at the end)
 	inline constexpr uint32_t MaxSources = 8;
+	/// The pattern grows in over its first ~2 / k0 behind its origin (CreatePattern), so a source is laid this far (in 1 /
+	/// k0, along its heading) ahead of its body: the wake then starts at the body at any speed, where it would otherwise
+	/// trail 2 U^2 / g behind it (metres at a run).
+	inline constexpr float BodyOffset = 2.0f;
+	/// Time constant of the smoothing of an actor's velocity (s): the character controller's speed and heading jitter
+	/// from step to step, which would swing the whole pattern.
+	inline constexpr float VelocitySmoothing = 0.3f;
 
 	/** @brief One wake this frame. */
 	struct Source

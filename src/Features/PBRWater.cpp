@@ -1775,6 +1775,7 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 	std::vector<RippleSimulation::Source> sources;
 	sources.reserve(RippleSimulation::MaxSources);
 	std::unordered_map<const void*, RE::NiPoint3> waveVelocities;
+	std::unordered_map<RE::FormID, RE::NiPoint3> smoothedVelocities;
 
 	// The water at a position: flat plane height and the displaced surface above it, or false when there is none.
 	auto surfaceAt = [&](RE::TESObjectREFR* ref, const RE::NiPoint3& pos, float& flatZ, PBRWaterModel::WaveSnapshot::Sample& wave) {
@@ -1868,16 +1869,26 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 			if (settings.EnableWakes) {
 				RE::NiPoint3 velocity;
 				actor->GetLinearVelocity(velocity);
+				// Smoothed over time, so the speed (the wake's scale) and the heading do not jitter with the controller.
+				RE::NiPoint3 smoothed = velocity;
+				if (const auto it = wakeVelocities.find(actor->GetFormID()); it != wakeVelocities.end()) {
+					const float blend = 1.0f - std::exp(-std::max(dt, 0.0f) / PBRWaterWake::VelocitySmoothing);
+					smoothed = { it->second.x + (velocity.x - it->second.x) * blend, it->second.y + (velocity.y - it->second.y) * blend, 0.0f };
+				}
+				smoothedVelocities[actor->GetFormID()] = smoothed;
+				velocity = smoothed;
 				const float speed = std::sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
 				const float draft = flatZ + wave.height - pos.z;  // the water above the feet
 				const float bodyHeight = std::max(actor->GetHeight(), 1.0f);
 				if (speed > 0.4f * UnitsPerMetre && draft > 0.3f * UnitsPerMetre && draft < bodyHeight + 0.5f * UnitsPerMetre) {
 					PBRWaterWake::Source w;
-					w.x = pos.x;
-					w.y = pos.y;
 					w.dirX = velocity.x / speed;
 					w.dirY = velocity.y / speed;
 					w.speed = speed;
+					// The body sits at the wake's start (BodyOffset in 1 / k0 = U^2 / g ahead of it).
+					const float bodyOffset = PBRWaterWake::BodyOffset * speed * speed / static_cast<float>(9.81 * UnitsPerMetre);
+					w.x = pos.x + w.dirX * bodyOffset;
+					w.y = pos.y + w.dirY * bodyOffset;
 					const float immersed = std::min(draft, bodyHeight) / UnitsPerMetre;
 					w.amplitude = 0.05f * UnitsPerMetre * std::min(immersed, 1.5f) * std::min(speed / (1.5f * UnitsPerMetre), 2.0f);
 					wakes.push_back(w);
@@ -1977,6 +1988,7 @@ void PBRWater::GatherInteractions(const PBRWaterModel::WaveSnapshot& snap, float
 
 	lastSources = std::move(tracks);
 	lastWaveVelocities = std::move(waveVelocities);
+	wakeVelocities = std::move(smoothedVelocities);
 	std::sort(wakes.begin(), wakes.end(), [&](const PBRWaterWake::Source& a, const PBRWaterWake::Source& b) {
 		return (a.x - eye.x) * (a.x - eye.x) + (a.y - eye.y) * (a.y - eye.y) < (b.x - eye.x) * (b.x - eye.x) + (b.y - eye.y) * (b.y - eye.y);
 	});
