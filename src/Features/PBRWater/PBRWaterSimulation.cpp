@@ -74,6 +74,9 @@ void PBRWater::UpdateTessellation()
 	gp.viewportHeight = static_cast<float>(globals::game::graphicsState->screenHeight) * scale[1];
 	gp.cellPixels = settings.GridCellSize;
 	gp.maxDistance = GridMaxDistance;
+	// The open sea's bound, half again for the shore's breakers, which shoal up to about that before they break.
+	if (const auto snap = snapshot.load(std::memory_order_acquire); snap && snap->ocean && !snap->ocean->calm)
+		gp.waveBound = 1.5f * snap->ocean->displacementBound;
 	projectedGrid.Build(gp, globals::state->frameCount);
 	UnbindWaterCompute();
 	// The draws' spacing follows this frame's warp (GridSpacing).

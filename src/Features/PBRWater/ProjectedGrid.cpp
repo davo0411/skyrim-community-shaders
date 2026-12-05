@@ -14,6 +14,8 @@ namespace
 	/// How far past the screen's edges a grid reaches (NDC), so waves pulled sideways or down never uncover the edge.
 	constexpr float MarginX = 0.15f;
 	constexpr float MarginY = 0.15f;
+	/// The most the bottom edge is pushed down for waves near a low camera (NDC): rows past it cost vertices off screen.
+	constexpr float MaxMarginBottom = 0.5f;
 	/// Margin around a level's projected cell bounds (NDC).
 	constexpr float BoundsPad = 0.05f;
 	/// Within this of a level a mesh or a cell stands at it (units).
@@ -310,6 +312,32 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 	const float dirX = centre[0] / centre[3], dirY = centre[1] / centre[3], dirZ = centre[2] / centre[3];
 	const float flat = std::sqrt(dirX * dirX + dirY * dirY);
 
+	// The bottom edge's margin under a plane below the camera. The edge row stays undisplaced (ProjectedGridCS skirt), so
+	// a wave near the camera that lifts the next rows above the screen's bottom stretches the edge cell into streaks
+	// across the screen: the edge goes where even water raised by the waves' bound, and carried that far away from the
+	// camera, still lies below the screen. Water that can reach the camera's height gets the most.
+	const float bottomNdc[4] = { 0.0f, -1.0f, 0.5f, 1.0f };
+	float bottom[4];
+	Transform(inverse, bottomNdc, bottom);
+	const float bottomX = bottom[0] / bottom[3], bottomY = bottom[1] / bottom[3], bottomZ = bottom[2] / bottom[3];
+	auto bottomMargin = [&](float relative) {
+		if (p.waveBound <= 0.0f)
+			return MarginY;
+		const float raised = relative + p.waveBound;
+		if (raised >= -1.0f || bottomZ >= 0.0f)
+			return MaxMarginBottom;
+		const float t = raised / bottomZ;
+		const float x = bottomX * t, y = bottomY * t;
+		const float horizontal = std::sqrt(x * x + y * y);
+		const float keep = horizontal > 1e-3f ? std::max(horizontal - p.waveBound, 0.0f) / horizontal : 0.0f;
+		const float point[4] = { x * keep, y * keep, relative, 1.0f };
+		float clip[4];
+		Transform(p.viewProj, point, clip);
+		if (clip[3] < 1e-3f)
+			return MaxMarginBottom;
+		return std::clamp(-1.0f - clip[1] / clip[3], MarginY, MaxMarginBottom);
+	};
+
 	// The levels whose meshes were drawn in the last few frames: the sea first, then the lakes nearest first (a level whose
 	// water is nowhere in view costs nothing).
 	auto wanted = [&](const Level& level) { return level.wantedFrame != 0 && level.wantedFrame + 2 >= frame; };
@@ -360,7 +388,7 @@ void ProjectedGrid::Build(const FrameParams& p, uint32_t frame)
 		layout.relative = relative;
 		layout.range[0] = -1.0f - MarginX;
 		layout.range[1] = 1.0f + MarginX;
-		layout.range[2] = above ? -1.0f - MarginY : std::max(ring - 0.01f, -1.0f - MarginY);
+		layout.range[2] = above ? -1.0f - bottomMargin(relative) : std::max(ring - 0.01f, -1.0f - MarginY);
 		layout.range[3] = above ? std::min(ring + 0.01f, 1.0f + MarginY) : 1.0f + MarginY;
 
 		// The level's cells on screen: their bounds' corners, when all are in front of the camera.

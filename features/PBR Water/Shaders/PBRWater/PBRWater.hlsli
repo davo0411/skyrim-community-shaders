@@ -424,16 +424,20 @@ namespace PBRWater
 			// A new field (the player moved on, the waves changed period) takes over from its predecessor over a few
 			// seconds. Both are traced in world coordinates, so for the same waves their crests agree; the predecessor's
 			// phase moves by the whole waves (Shore3.y) that make them agree at the player, so the blend sweeps none past.
+			// The predecessor's share runs out over its own border (BorderFade), so where it ends the new field holds alone
+			// without a step: a share by the blend alone cut a straight edge through the train where the old field stopped.
 			[branch] if (Shore0.y < 1.0)
 			{
 				float2 previousUV = (absXY - Shore6.xy) * Shore6.zw;
 				if (all(previousUV > 0.0) && all(previousUV < 1.0)) {
 					float3 previous = ShoreFieldPrevious.SampleLevel(LinearClampSampler, previousUV, 0).xyz;
-					r.travelTime = lerp(previous.x, r.travelTime, Shore0.y);
-					r.distance = lerp(previous.y, r.distance, Shore0.y);
-					r.age = lerp(previous.z, r.age, Shore0.y);
-					r.phaseLag = lerp(Shore4.y * previous.x + Shore3.y, r.phaseLag, Shore0.y);
-					r.weight = lerp(BorderFade(previousUV), r.weight, Shore0.y);
+					float previousWeight = BorderFade(previousUV);
+					float keep = (1.0 - Shore0.y) * previousWeight;
+					r.travelTime = lerp(r.travelTime, previous.x, keep);
+					r.distance = lerp(r.distance, previous.y, keep);
+					r.age = lerp(r.age, previous.z, keep);
+					r.phaseLag = lerp(r.phaseLag, Shore4.y * previous.x + Shore3.y, keep);
+					r.weight = lerp(r.weight, previousWeight, keep);
 				}
 			}
 			// The waves travel down the travel time, at the phase speed 1 / |grad tau|.
@@ -745,7 +749,8 @@ namespace PBRWater
 		float breakStage;             // 0..1 how far the shore waves here have got with breaking (s)
 		float curl;                   // 0..1 a breaker's curl shown here (ShoreTrain::curl): the normal may face down
 		float crest;                  // units above the still water the shore wave's crest stands here (ShoreTrain::crest)
-		float breakerFoam;            // 0..1 the breaking wave's white water (BreakerFoam)
+		float breakerFoam;            // 0..1 the breaking wave's white water (BreakerFoam); EvaluateWavesFiltered: its coverage, before the lace
+		float2 laceXY;                // where the shore foam's lace is read (EvaluateWavesFiltered; ShoreFoamLace)
 		float aeration;               // 0..1 churned white water (ShoreTrain::aeration)
 		float clearFace;              // 0..1 a face about to plunge, clear of foam (ShoreTrain::clearFace)
 		float curlNeed;               // 0..1 a breaker's curl wants a finer mesh here (ShoreTrain::curlNeed)
@@ -823,12 +828,15 @@ namespace PBRWater
 
 	/**
 	 * The foam a breaking wave makes, as the rule's growth: its surface's compression, the curl's lip with it, where the
-	 * wave breaks (ShoreTrain::breakStage). A face about to plunge is clear water (ShoreTrain::clearFace). The surf's
-	 * grid accumulates it (ShoreFoamCS, SwashStepCS); BreakerFoam draws it where the grid holds none.
+	 * wave breaks (ShoreTrain::breakStage), and its churned water (ShoreTrain::aeration: the splash-up and the roller,
+	 * which stretch the surface rather than compress it) as the growth that holds the coverage at the aeration. A face
+	 * about to plunge is clear water (ShoreTrain::clearFace). The surf's grid accumulates it (ShoreFoamCS, SwashStepCS);
+	 * BreakerFoam draws it where the grid holds none.
 	 */
 	float BreakerFoamGrowth(ShoreTrain train)
 	{
-		return BiasedJacobian(train.compression + train.lipCompression) * train.breakStage * (1.0 - train.clearFace);
+		float churned = train.aeration * (1.0 - exp(-Foam1.y)) / max(Foam1.z, 1e-4);
+		return (BiasedJacobian(train.compression + train.lipCompression) * train.breakStage + churned) * (1.0 - train.clearFace);
 	}
 
 	/**
@@ -1088,10 +1096,13 @@ namespace PBRWater
 		// (the face's own white water is BreakerFoam's). Its lace rides on the water itself (the undisplaced position,
 		// which the footprint is measured on): read where the water lies, it would stretch down a face the same way. Up a
 		// steep face every pixel has the same undisplaced position, so the face is unrolled into it: moved along the
-		// surface's horizontal tilt by the shore wave's height, nothing on flat water, the face's full height on a wall.
-		// Without it a breaking front seen face-on read one lace value per column and drew as a flat white sheet.
-		float2 laceXY = restXY + o.normal.xy * train.displacement.z;
-		o.breakerFoam = ShoreFoamLace(max(o.breakerFoam, leftFoam * saturate(o.normal.z)), laceXY, footprint);
+		// surface's horizontal tilt by the shore wave's height (its curled lip's included: the lip's fallen roof and the
+		// face under it take their height from it), nothing on flat water, the face's full height on a wall.
+		// Without it a breaking front seen face-on read one lace value per column and drew as a flat white sheet. The caller
+		// draws the lace (ShoreFoamLace) once it knows how far this position moves from pixel to pixel: over a curling lip
+		// the normal turns and the unrolled position runs many times faster than the pixel's footprint.
+		o.laceXY = restXY + o.normal.xy * (train.displacement.z + train.lip.z);
+		o.breakerFoam = max(o.breakerFoam, leftFoam * saturate(o.normal.z));
 		// A face about to plunge is clear water: the sea's foam is drawn off it (ShoreClearFace).
 		o.fftFoam = FftFoam(sums.foam) * (1.0 - o.clearFace);
 		return o;

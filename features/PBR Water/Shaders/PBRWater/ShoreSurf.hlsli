@@ -115,15 +115,16 @@ namespace PBRWater
 	 * (PBRWaterFoamLace): a share `coverage` of the water is white, in bubble rafts around open holes, at most nine
 	 * tenths of it. Two layers of the map, a 6 m tile and a 2.2 m one turned across it, hide its repeats; they slide
 	 * slowly past each other, so the lace bursts and re-forms. Where the pixel is too coarse for the rafts the coverage is
-	 * drawn as it is: the map's mips tend to its mean, and the cut eases to the coverage with them.
+	 * drawn at the rafts' mean thickness: the map's mips tend to its mean, and the cut eases to that with them.
 	 * @param laceXY    the water's undisplaced absolute position: the lace rides on the water
 	 * @param footprint the pixel's footprint on the undisplaced water (units)
 	 */
 	float ShoreFoamLace(float coverage, float2 laceXY, float footprint)
 	{
 		// Even a fresh bore's foam is a raft of bubbles with bursts open in it, never a sheet: full coverage leaves the
-		// map's widest holes (a tenth of the water) open, so the foam keeps its texture and its relief to be lit by.
-		coverage = min(coverage, 0.9);
+		// map's widest holes (a fifth of the water) open, so the foam keeps its texture and its relief to be lit by. With
+		// a tenth open, a bore's front read as one flat white strip.
+		coverage = min(coverage, 0.8);
 		float drawn = coverage;
 		[branch] if (coverage > 0.0)
 		{
@@ -141,13 +142,20 @@ namespace PBRWater
 			static const float WA = 0.7, WB = 0.3;
 			float s = WA * a + WB * b;
 			float level = s < WB ? s * s / (2.0 * WA * WB) : (s < WA ? (s - 0.5 * WB) / WA : 1.0 - (1.0 - s) * (1.0 - s) / (2.0 * WA * WB));
-			// The rafts' edges: soft over 0.08 of coverage where a texel is a pixel. Each mip averages the walls and holes it
-			// merges, so its levels crowd towards the mean and a fixed cut would turn the coarse noise left in them into hard
-			// flat blobs: the cut widens by the footprint a mip spans, so the share drawn white stays the coverage.
-			float width = 0.08 * exp2(max(lod - 1.0, 0.0));
+			// The rafts' edges: soft over 0.08 of coverage close up. Each mip averages the walls and holes it merges, so its
+			// levels crowd towards the mean and a fixed cut would turn the coarse noise left in them into hard flat blobs: the
+			// cut widens by the footprint a mip spans, so the share drawn white stays the coverage. From one texel to the next
+			// the map's level changes by 0.13 on average at full size and about 0.2 in its first mips (more across the rafts'
+			// walls): where a texel is about a pixel, a narrower cut snaps each texel to white or open, speckle that crawls
+			// as the water moves. The cut spans at least a quarter wherever a texel is a pixel or less.
+			float width = max(0.08 * exp2(max(lod - 1.0, 0.0)), 0.25 * saturate(footprint / Texel));
 			float lace = saturate((coverage * (1.0 + width) - level) / width);
+			// A raft thins towards its edges, where it borders a burst hole: drawn translucent there and full only in its
+			// core, so a fresh bore's near-total cover keeps the rafts' tone (and the relief Water.hlsl lights from it)
+			// instead of drawing as one flat sheet.
+			float thickness = lerp(0.55, 1.0, saturate((coverage - level) / 0.3));
 			// The second layer's rafts (~15 cm) blur first: by four texels a raft the lace has gone to its coverage.
-			drawn = lerp(lace, coverage, smoothstep(2.0, 4.5, lod));
+			drawn = lerp(lace * thickness, coverage * 0.85, smoothstep(2.0, 4.5, lod));
 		}
 		return drawn;
 	}

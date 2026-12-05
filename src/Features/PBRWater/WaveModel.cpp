@@ -1026,10 +1026,11 @@ namespace PBRWaterModel
 				const auto shape = GetShoreProfile().At(phase, stage);
 
 				// Held so the surface never folds over itself (FoldLimit of the distance along the travel), by the stage's
-				// steepest stretch: one reach for the whole wave. Mirrors ShoreWaves.hlsli ShoreWaveShape.
-				constexpr float FoldLimit = 0.6f;
+				// steepest stretch: one reach for the whole wave; held lower as the bore forms, so its front keeps the
+				// profile's ~30 degree ramp. Mirrors ShoreWaves.hlsli ShoreWaveShape.
+				const float foldLimit = 0.6f + (0.1f - 0.6f) * Smoothstep(0.58f, 0.80f, stage);
 				float forward = std::min(wavelength, ShoreForwardHeights * height);
-				forward *= std::min(1.0f, FoldLimit / std::max(shape.stretch * forward / std::max(wavelength, 1e-3f), 1e-4f));
+				forward *= std::min(1.0f, foldLimit / std::max(shape.stretch * forward / std::max(wavelength, 1e-3f), 1e-4f));
 				// Across the travel: held under half the inverse of the direction's turn (ShoreField::turn, per unit).
 				const float turnLean = 2.0f * forward * ray.turn * static_cast<float>(UnitsPerMetre);
 				forward /= std::sqrt(1.0f + turnLean * turnLean);
@@ -1060,11 +1061,13 @@ namespace PBRWaterModel
 		if (shoreField && shorePrevious && shoreBlend < 1.0f) {
 			const auto previous = shorePrevious->At(x, y);
 			if (previous.weight > 0.0f) {
-				sample.travelTime = Mix(previous.travelTime, sample.travelTime, shoreBlend);
-				sample.phaseLag = Mix(previous.phaseLag + shorePhaseOffset, sample.phaseLag, shoreBlend);
-				sample.distance = Mix(previous.distance, sample.distance, shoreBlend);
-				sample.age = Mix(previous.age, sample.age, shoreBlend);
-				sample.weight = Mix(previous.weight, sample.weight, shoreBlend);
+				// The predecessor's share runs out over its own border fade (its weight), as PBRWater::SampleShore.
+				const float keep = (1.0f - shoreBlend) * previous.weight;
+				sample.travelTime = Mix(sample.travelTime, previous.travelTime, keep);
+				sample.phaseLag = Mix(sample.phaseLag, previous.phaseLag + shorePhaseOffset, keep);
+				sample.distance = Mix(sample.distance, previous.distance, keep);
+				sample.age = Mix(sample.age, previous.age, keep);
+				sample.weight = Mix(sample.weight, previous.weight, keep);
 			}
 		}
 		return sample;

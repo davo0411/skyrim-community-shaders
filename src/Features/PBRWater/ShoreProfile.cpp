@@ -107,7 +107,7 @@ namespace
 					point.forward *= scale;
 			}
 			// The stage's steepest forward motion, |d forward / d phase| after the scale: the shaders bound a wave's whole
-			// forward reach by it (ShoreWaves FoldLimit), the same for every point of the wave.
+			// forward reach by it (ShoreWaves foldLimit), the same for every point of the wave.
 			float stretch = 0.0f;
 			for (uint32_t i = 1; i < W; ++i)
 				stretch = std::max(stretch, std::abs(row[i].forward - row[i - 1].forward) / dx);

@@ -47,11 +47,14 @@ namespace PBRWater
 	/// weather's water multiplier (Tune5.yzw), a per-weather, per-hour grade that is light, not water: taken back out, so
 	/// the water's absorption, and the colour of everything seen through it and glowing in it (the subsurface
 	/// scattering), stay its own at sunset and in a storm. Never below pure water's own absorption, so deep clear water
-	/// stays blue-green whatever the form's colour.
+	/// stays blue-green whatever the form's colour. Only the multiplier's hue matters (the tint is normalised), and it is
+	/// taken out at most 4:1 between channels: a near-black channel (night, storm grades) would otherwise swing the tint to
+	/// another hue entirely and the water glow neon green or go brown.
 	float3 Extinction(float3 shallowColor, float visibilityUnits)
 	{
 		float3 multiplier = Tune5.yzw;
-		float3 formColour = all(multiplier > 0.0) ? shallowColor / multiplier : shallowColor;
+		multiplier = max(multiplier / max(max(multiplier.r, max(multiplier.g, multiplier.b)), 1e-4), 0.25);
+		float3 formColour = shallowColor / multiplier;
 		float3 tint = saturate(formColour / max(max(formColour.r, max(formColour.g, formColour.b)), 1e-4));
 		tint = max(tint, 0.02);
 		return max((log(20.0) - log(tint)) / max(visibilityUnits, 1.0), (PureWaterAbsorption + PureWaterScattering) * MetresPerUnit);

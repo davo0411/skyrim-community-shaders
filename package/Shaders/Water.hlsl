@@ -2372,7 +2372,8 @@ PS_OUTPUT main(PS_INPUT input)
 		// Through the water's real thickness towards the sun where the heightfield reaches, but never less than the
 		// estimate without it: a sun-facing slope marches ~0 water, which would let the whole thickness glow unattenuated.
 		float pbrCrestSunPath = pbrWaveSun.valid ? max(pbrWaveSun.path, 0.5 * pbrCrestThickness) : -1.0;
-		pbrTransmitted += pbrSunLight * dirShadow * PBRWater::WaveTranslucency(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath) * PBRWater::Light0.y;
+		// Added in linear light, as pbrSunLight is, then back to the scene's space.
+		pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(pbrTransmitted) + pbrSunLight * dirShadow * PBRWater::WaveTranslucency(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath) * PBRWater::Light0.y);
 	}
 
 	// The waterline per pixel: the water's surface here (the waves, or the surf simulation's sheet) against the ground

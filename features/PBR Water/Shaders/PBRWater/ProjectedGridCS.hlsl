@@ -9,8 +9,9 @@
 // CoarseCS  the waves at PBRW_WARP_NI x PBRW_WARP_NJ points spread evenly over the grid's screen rectangle, at their own
 //           spacing: how far each point is carried, and whether a breaker curls there.
 // DensityCS each point's density: how far the surface strays, on screen, from the straight line between its neighbours
-//           (a mesh of spacing h misses a bend of curvature k by about k h^2 / 8, so h goes as 1 / sqrt(k)), eased over a
-//           few frames. Nothing else adds density: an all-or-nothing boost where breakers curl drew as dense patches.
+//           (a mesh of spacing h misses a bend of curvature k by about k h^2 / 8, so h goes as 1 / sqrt(k)), raised where a
+//           breaker curls (its lip is thinner than the points are apart), eased over a few frames. WarpCS also makes the
+//           rows a lip crosses fine.
 // WarpCS    the densities, smoothed, into the warp: the rows' cumulative density inverted into where each row of the grid
 //           lies, and each row's cumulative density along it into where its columns lie (PBRW_WARP_K entries each), and
 //           the densities relative to the rows' and columns' means into the density texture the pixels read (GridSpacing).
@@ -173,6 +174,12 @@ float WarpBudget(float extra, float mean)
 	// falls below 1 and the cells go to the distance (WarpCS holds the rest to the budget).
 	float3 next = Cast(RectNdc(min(id.xy + 1, hi) / float2(hi), l), l);
 	float cellWorld = max(distance(next.xy, p.xy) / max(1.41421356 * cellsAcross, 1e-3), 1e-3);
+	// A breaker's lip is thinner than the points are apart, so its bend never shows between them. Each row of cells
+	// crosses the lip at its own phase, so the lip's edge steps from one column to the next by a cell's worth of the
+	// curl: teeth along the crest, shrinking with the cells. Where one curls (Coarse.w, ShoreTrain::curlNeed) the cells go
+	// as fine as the warp allows, by the curl's share; WarpCS's tent spreads it and the budget takes the cells from the
+	// calm water.
+	density = max(density, lerp(1.0, Warp.x, saturate(centre.w)));
 	// Calm water keeps the even density; the cap close up alone takes it below that.
 	density = clamp(density, 1.0, Warp.x);
 	density = min(density, max(cellWorld / WarpFinest, WarpCoarsest));
@@ -246,7 +253,20 @@ void BuildTable(uint first, uint row)
 			RowDensity[row][s] = d;
 			mean += d;
 		}
-		RowMean[row] = mean / PBRW_WARP_NI;
+		// A breaker's lip runs along its crest, across the rows: each row catches its edge at its own phase and the edge
+		// steps from one row to the next (teeth), however fine the columns. A row's weight is the mean along it, which a
+		// lip a few points long barely moves, so the rows a lip crosses (Coarse.w, ShoreTrain::curlNeed; half for the
+		// rows beside them) go as fine as the warp allows, the budget below taking them from the rest.
+		float curl = 0.0;
+		[unroll] for (int dr = -1; dr <= 1; dr++)
+		{
+			int r = int(row) + dr;
+			if (r >= 0 && r < PBRW_WARP_NJ) {
+				[loop] for (uint ci = 0; ci < PBRW_WARP_NI; ci++)
+					curl = max(curl, saturate(Coarse[l.warp.x + PointIndex(uint2(ci, r))].w) * (dr == 0 ? 1.0 : 0.5));
+			}
+		}
+		RowMean[row] = max(mean / PBRW_WARP_NI, lerp(1.0, Warp.x, curl));
 	}
 	GroupMemoryBarrierWithGroupSync();
 	// Across the rows: the rows the waves take are held to the budget the same way.

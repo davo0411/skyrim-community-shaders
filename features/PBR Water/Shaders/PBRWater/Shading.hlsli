@@ -190,7 +190,8 @@ namespace PBRWater
 		float baseVariance;  // slope variance of the waves and the wind's ripples (ApplyDetail adds the detail maps')
 		float detailScale;   // strength of the vanilla detail normal maps here (ApplyDetail)
 		float fetchRatio;    // FetchHeightRatio of the fetch here
-		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam)
+		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam): EvaluateSurface leaves its coverage, ApplyFoamLace draws the lace
+		float2 laceXY;       // where the lace is read (WaveResult::laceXY)
 		float curl;          // 0..1 a breaker's curl shown here (WaveResult::curl): a thin sheet of water over the air in its tube
 		float crest;         // units above the still water the shore wave's crest stands here (ShoreTrain::crest)
 		float beach;         // 0..1 waves break on this shore (no surf or swash on rock faces and cliffs)
@@ -261,6 +262,7 @@ namespace PBRWater
 		// and what they and the bores have left on the water), both the Jacobian rule's (PBRWater::BiasedJacobian).
 		o.fftFoam = waves.fftFoam;
 		o.breakerFoam = waves.breakerFoam;
+		o.laceXY = waves.laceXY;
 		o.curl = saturate(waves.curl);
 		// The surf simulation per pixel (ComposeSurf): its sheet's edge is not linear across a triangle.
 		o.swashSurface = waves.sheetSurface;
@@ -293,6 +295,15 @@ namespace PBRWater
 		o.crest = waves.crest;
 		o.waveDir = SafeNormalize(float3(lerp(Params1.xy, ctx.shore.direction, ctx.train), 0.0), float3(Params1.xy, 0.0)).xy;
 		return o;
+	}
+
+	/**
+	 * Breaks EvaluateSurface's shore foam coverage into its lace (ShoreFoamLace).
+	 * @param laceFootprint how far the lace's position (SurfaceShading::laceXY) moves to the next pixel (units)
+	 */
+	void ApplyFoamLace(inout SurfaceShading o, float laceFootprint)
+	{
+		o.breakerFoam = ShoreFoamLace(o.breakerFoam, o.laceXY, laceFootprint);
 	}
 
 	/**
@@ -342,6 +353,7 @@ namespace PBRWater
 	{
 		float footprint = max(length(ddx_fine(waveParam.xy)), length(ddy_fine(waveParam.xy)));
 		SurfaceShading o = EvaluateSurface(waveParam, footprint);
+		ApplyFoamLace(o, max(footprint, max(length(ddx_fine(o.laceXY)), length(ddy_fine(o.laceXY)))));
 		ApplyDetail(o, detailNormal, detailVariance);
 		return o;
 	}

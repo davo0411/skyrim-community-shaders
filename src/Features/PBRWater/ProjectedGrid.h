@@ -47,6 +47,7 @@ public:
 		float viewportHeight = 0.0f;
 		float cellPixels = 8.0f;   ///< target cell size on screen (pixels)
 		float maxDistance = 0.0f;  ///< the farthest a vertex is cast (units)
+		float waveBound = 0.0f;    ///< the most the waves move a point of the water, in any direction (units)
 	};
 
 	/** @brief A grid built this frame, for the draws (PBRWater GpuData::Proj0-2). */

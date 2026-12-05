@@ -743,6 +743,24 @@ private:
 	 * frame: it would rasterise nothing (Tess0.x = 2), so the engine need not draw it at all.
 	 */
 	bool SkipGridPass(const RE::BSRenderPass* pass) const;
+	/**
+	 * @brief The water material a grid is drawn with, chosen by place rather than by the engine's draw order. Every water
+	 * mesh at a grid's level (no flowmap) is a candidate; the one nearest the camera wins and is kept until another is
+	 * clearly nearer. Notes `pass` as a candidate.
+	 * @return the shader property to draw `pass` with when it is the pass that draws the grid, else null
+	 */
+	RE::BSShaderProperty* GridMaterialFor(const RE::BSRenderPass* pass);
+	struct GridMaterial
+	{
+		RE::NiPointer<RE::BSShaderProperty> current;  ///< the material the grid is drawn with
+		RE::NiPointer<RE::BSShaderProperty> best;     ///< this frame's nearest candidate so far
+		uint32_t currentFlags = 0;                    ///< the water shader flags its pixel shader was chosen with
+		uint32_t bestFlags = 0;
+		float currentDistance = FLT_MAX;  ///< this frame: the camera's distance to `current`'s mesh (FLT_MAX: not seen)
+		float bestDistance = FLT_MAX;
+		uint32_t frame = UINT32_MAX;
+	};
+	std::array<GridMaterial, 8> gridMaterials;  ///< per grid slot
 	/** @brief After the engine drew a pass: whether its state can draw the collected tiles (one far Unified Water tile in the stencil batch). */
 	void AfterEnginePass(RE::BSRenderPass* pass, uint32_t technique);
 	/** @brief Draws the collected stencil tiles in one instanced draw with the state of the last tile the engine drew. */

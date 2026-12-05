@@ -91,8 +91,11 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	const int gridSlot = mainView && IsTessellatedTechnique(technique) && customShadersLive() ? GridSlotOf(*pass->geometry) : -1;
 	const bool gridSea = gridSlot >= 0;
 	bool gridFirst = false;
-	// A river's mouth never draws the grid itself: the grid would take its flowmap permutation (the technique is the same).
-	if (gridSea && !riverMouth) {
+	// A river's mouth never draws the grid itself: the grid would take its flowmap permutation (the technique is the same)
+	// and its water form's colours, for the whole sea, whenever the engine happened to draw it first. Read from the pass's
+	// permutation too: a mesh can be drawn with the flowmap without its shader property's kEnableFlowmap (IsRiver).
+	const bool flowmapPass = (state->modifiedPixelDescriptor & static_cast<uint32_t>(SC::WaterShaderFlags::Flowmap)) != 0;
+	if (gridSea && !riverMouth && !flowmapPass) {
 		gridFirst = std::exchange(gridPassFrame[technique * 8 + static_cast<uint32_t>(gridSlot)], state->frameCount) != state->frameCount;
 		if (!projectedGrid.HasTexCoords(pass->geometry->worldBound.center.z)) {
 			// The level's meshes' texture coordinates as a plane over absolute world xy, from the first one seen in the
@@ -385,6 +388,60 @@ bool PBRWater::SkipGridPass(const RE::BSRenderPass* pass) const
 		return false;
 	const auto drawn = gridPassFrame.find(technique * 8 + static_cast<uint32_t>(slot));
 	return drawn != gridPassFrame.end() && drawn->second == state->frameCount;
+}
+
+RE::BSShaderProperty* PBRWater::GridMaterialFor(const RE::BSRenderPass* pass)
+{
+	if (!loaded || !settings.EnableTessellation || !pass || !pass->geometry || !pass->shaderProperty || !pass->shader ||
+		pass->shader->shaderType.get() != RE::BSShader::Type::Water)
+		return nullptr;
+	const auto* state = globals::state;
+	const uint32_t technique = WaterTechnique(state->modifiedVertexDescriptor);
+	if (!IsMainView(state) || !IsTessellatedTechnique(technique))
+		return nullptr;
+	const int slot = GridSlotOf(*pass->geometry);
+	if (slot < 0 || slot >= static_cast<int>(gridMaterials.size()) || IsRiverMouth(*pass->geometry))
+		return nullptr;
+	// The water shader flags (the descriptor's low bits): a flowmap mesh is a river's, never the sea's material.
+	constexpr uint32_t FlagBits = 0x7FF;
+	const uint32_t flags = state->modifiedPixelDescriptor & FlagBits;
+	if (flags & static_cast<uint32_t>(SC::WaterShaderFlags::Flowmap))
+		return nullptr;
+
+	auto& m = gridMaterials[slot];
+	const uint32_t frame = state->frameCount;
+	if (m.frame != frame) {
+		// Last frame's nearest takes over when the one in use was not seen, or is farther by more than half a cell: the
+		// margin keeps the sea from switching between two meshes' forms as the camera crosses from one to the other.
+		static constexpr float Margin = 2048.0f;
+		if (!m.best)
+			m.current.reset();
+		else if (!m.current || m.currentDistance == FLT_MAX || m.bestDistance + Margin < m.currentDistance) {
+			m.current = m.best;
+			m.currentFlags = m.bestFlags;
+		}
+		m.best.reset();
+		m.bestDistance = m.currentDistance = FLT_MAX;
+		m.frame = frame;
+	}
+	// The camera's distance to the mesh: 0 over it.
+	const auto eye = Util::GetEyePosition();
+	const auto& bound = pass->geometry->worldBound;
+	const float distance = std::max(std::hypot(bound.center.x - eye.x, bound.center.y - eye.y) - bound.radius, 0.0f);
+	if (pass->shaderProperty == m.current.get())
+		m.currentDistance = std::min(m.currentDistance, distance);
+	if (distance < m.bestDistance) {
+		m.best.reset(pass->shaderProperty);
+		m.bestFlags = flags;
+		m.bestDistance = distance;
+	}
+
+	// Only the pass that draws the grid (the level's first in this technique, SetupDraw) takes it, and only a material its
+	// pixel shader was chosen for.
+	const auto drawn = gridPassFrame.find(technique * 8 + static_cast<uint32_t>(slot));
+	if (drawn != gridPassFrame.end() && drawn->second == frame)
+		return nullptr;
+	return m.current && m.currentFlags == flags && m.current.get() != pass->shaderProperty ? m.current.get() : nullptr;
 }
 
 bool PBRWater::CollectStencilTile(RE::BSRenderPass* pass, uint32_t technique)

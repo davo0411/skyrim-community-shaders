@@ -2101,11 +2101,18 @@ template <int N>
 void PBRWater::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
 {
 	auto& feature = globals::features::pbrWater;
+	// Before the pass can be skipped: every mesh at a grid's level is a candidate for the grid's material.
+	RE::BSShaderProperty* gridMaterial = feature.GridMaterialFor(pass);
 	if (feature.CollectStencilTile(pass, technique) || feature.SkipGridPass(pass))
 		return;
 	// Anything else the engine draws may change the state the collected tiles are drawn with.
 	feature.FlushStencilInstances();
+	// The pass that draws a grid binds the grid's chosen material in place of its own mesh's (GridMaterialFor).
+	RE::BSShaderProperty* const ownMaterial = pass->shaderProperty;
+	if (gridMaterial)
+		pass->shaderProperty = gridMaterial;
 	func(pass, technique, alphaTest, renderFlags);
+	pass->shaderProperty = ownMaterial;
 	feature.AfterEnginePass(pass, technique);
 }
 
