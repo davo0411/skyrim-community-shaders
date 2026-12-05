@@ -674,6 +674,7 @@ private:
 	float smoothedWeatherTurbidity = 0.0f;
 	std::atomic<float> rainIntensity{ 0.0f };
 	std::atomic<float> cameraSurface{ 0.0f };  ///< displaced water height above the camera (absolute z)
+	std::atomic<bool> cameraUnderwater{ false };  ///< the camera against cameraSurface, decided once (UpdateCameraWater) for every consumer
 	std::atomic<bool> cameraSurfaceValid{ false };
 	std::atomic<uint32_t> cameraSurfaceFrame{ 0 };  ///< frame the main thread worked it out in
 	float smoothedRain = 0.0f;

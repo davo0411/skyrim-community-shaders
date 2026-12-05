@@ -1637,6 +1637,7 @@ void PBRWater::UpdateCameraWater(const PBRWaterModel::WaveSnapshot& snap, bool e
 	if (std::abs(eye.z - flat) <= snap.VerticalBound() + 32.0f)
 		surface += snap.SampleAt(eye.x, eye.y, flat).height;
 	cameraSurface.store(surface, std::memory_order_release);
+	cameraUnderwater.store(eye.z < surface, std::memory_order_release);
 	cameraSurfaceFrame.store(globals::state->frameCount, std::memory_order_release);
 	cameraSurfaceValid.store(true, std::memory_order_release);
 	// Through the engine's setter (the original): it also updates the global copy the water shaders' technique follows.
@@ -1678,12 +1679,13 @@ bool PBRWater::TESWaterReflections_UpdateActor::thunk(RE::TESWaterReflections* r
 
 void PBRWater::TESWaterSystem_SetUnderwater::thunk(RE::TESWaterSystem* waterSystem, bool underwater, float height)
 {
-	// Out of the engine's own calls, the camera decides, against the displaced surface over it.
+	// Out of the engine's own calls, the camera decides, against the displaced surface over it: one decision per frame
+	// (UpdateCameraWater), shared by the water technique and the underwater volume so they cannot disagree.
 	auto& feature = globals::features::pbrWater;
 	if (feature.cameraSurfaceValid.load(std::memory_order_acquire) &&
 		globals::state->frameCount - feature.cameraSurfaceFrame.load(std::memory_order_acquire) <= 1) {
 		height = feature.cameraSurface.load(std::memory_order_acquire);
-		underwater = Util::GetMainThreadEyePosition().z < height;
+		underwater = feature.cameraUnderwater.load(std::memory_order_acquire);
 	}
 	func(waterSystem, underwater, height);
 }
@@ -1702,9 +1704,8 @@ void PBRWater::ApplyCameraWater()
 		return;
 	// Again right before the world is drawn, in case the game refreshed it after the main update.
 	const float surface = cameraSurface.load(std::memory_order_acquire);
-	const auto eye = Util::GetEyePosition();
 	waterSystem->underwaterHeight = surface;
-	waterSystem->playerUnderwater = eye.z < surface;
+	waterSystem->playerUnderwater = cameraUnderwater.load(std::memory_order_acquire);
 }
 
 bool PBRWater::GetWaveHeight(const RE::NiPoint3& position, float flatWaterZ, float& height) const
