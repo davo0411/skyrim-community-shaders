@@ -74,18 +74,17 @@ namespace PBRWater
 		float4 ShoreMap;                 // xy shore field corner (absolute units), zw 1 / its extent (units)
 		float4 Swash0;                   // xy wet grid corner (absolute units), z 1 / its extent (units), w enabled (ShoreSimCS; read by the lit terrain and objects)
 		float4 Shore2;                   // x wave clock (rad, wrapped after ShoreClockCycles waves), y the clock last frame, z the surf grid's scroll between its slices (SurfSample), w peak period Tp (s)
-		float4 Shore3;                   // x swash linger (the bed's drag on the surf simulation, times), y undular bore whelps strength, z breaker curl, w deep-water wavelength L0 (units)
+		float4 Shore3;                   // x swash linger (the bed's drag on the surf simulation, times), y whole waves (rad) added to the previous shore field's phase while blending, z breaker curl, w deep-water wavelength L0 (units)
 		float4 Shore4;                   // x angular frequency the current shore field was traced for (rad/s), y the previous field's, z sun shadows on, w skylighting on
 		float4 Shore6;                   // xy previous shore field corner (absolute units), zw 1 / its extent (units)
 		float4 Grid0;                    // xy loaded cell grid min corner, zw max corner (absolute units); z <= x: none
 		float4 Noise0;                   // xy surface noise grid corner (absolute units), z 1 / its extent (units), w baked (SurfaceNoiseCS)
-		float4 Tune3;                    // x ripple horizontal displacement strength, y its clamp (simulation texels), z shore train reach (waves), w unused
+		float4 Tune3;                    // x ripple horizontal displacement strength, y its clamp (simulation texels), z shore wave birth distance (waves; read by the shore field bake), w unused
 		float4 Tune4;                    // x variation of the shore waves' heights (0 all alike, 1 Rayleigh-distributed in groups), y mean crest length (deep wavelengths), z detail normal strength in calm air, w in a gale
-		float4 Tune5;                    // x point light emitter radius (units), yzw unused
+		float4 Tune5;                    // x point light emitter radius (units), yzw the weather's water multiplier (engine colour scale)
 		float4 Foam2;                    // xy shore foam grid corner (absolute units), z 1 / its extent (units), w enabled (ShoreFoamCS)
 		float4 SunMap0;                  // xy wave heightfield centre (absolute units), z 1 / its extent (units), w drawn this frame
 		float4 SunMap1;                  // x its reference level (absolute z), y height range either side of it (units), zw unused
-		float4 Swash1;                   // swash churn: x tallest lump (units), y share of the depth, z lump size (units), w boil speed
 		float4 Proj0;                    // a projected grid's draw (ProjectedGrid): x columns, y its level (absolute z), z cells listed, w its first vertex
 		float4 Proj1;                    // the cells (SeaLevels): xy first cell, zw cells across
 		float4 Proj2;                    // the first grid's rectangle (NDC x from, to, y from, to) GridDensity is over
@@ -114,6 +113,7 @@ namespace PBRWater
 	Texture2D<float4> ShoreField1 : register(t90);                     // xy grad tau (s/m, seaward; up the beach: the waterline's), z beach slope (tan) at the waterline, w exposure to the swell
 	Texture2D<float4> ShoreFieldPrevious : register(t92);              // ShoreField0 of the field being replaced (Shore0.y < 1)
 	Texture2D<float4> ShoreRoomTexture : register(t94);                // x 0..1 room for the shore wave train: the width of the water against the wavelength, y the depth a wave's crest answers to (m; ShoreCrestDepth), z the shore waves' shelter (ShoreField::shelter), w unused
+	Texture2D<float> FoamLaceTexture : register(t95);                  // the coverage at which the shore's foam whitens at each texel of a 6 m tile (PBRWaterFoamLace)
 	Texture2D<float2> SurfaceNoiseTexture : register(t96);             // x TurbidityPatches around the camera (SurfaceNoiseCS), y unused
 	Texture2DArray<float4> ShoreFoamTexture : register(t97);           // two slices, the surf's last two outputs (SurfSample); SwashOutCS: x unused, y the surf simulation's surface (units above the still water; the bed where dry), z its depth (units), w its foam
 	SamplerState LinearClampSampler : register(s14);
@@ -154,16 +154,17 @@ namespace PBRWater
 	/// How the shore waves reach this point: the coastline map (ShoreField in WaveModel.h).
 	struct ShoreRay
 	{
-		float travelTime;  // time tau the waves take from here to the waterline (s; up the beach: the waterline's, ~0)
-		float phaseLag;    // omega tau (rad): the phase the waves here lag behind the waterline's, at the frequency the field was traced for
-		float along;       // the crests' offset here along the coast (wave cycles)
+		float travelTime;  // tau = -T, the waves' arrival time negated (s): the crests are its isolines and travel down it (up the beach: the waterline's)
+		float phaseLag;    // omega tau (rad) at the frequency the field was traced for
+		float age;         // how long the waves here have travelled since they were born in the open sea (s)
 		float distance;    // signed distance to the waterline (units): > 0 in the water, < 0 up the beach
-		float2 direction;  // unit direction the waves travel in: towards the shore (up the beach: inland); the wind's outside the field
+		float2 direction;  // direction the waves travel in: towards the shore (up the beach: inland); the wind's outside the field. Unit where the fronts are coherent, shorter where fronts meet (SampleShore)
 		float slowness;    // |grad tau| (s/unit): 1 / the waves' phase speed
 		float slope;       // beach slope (tan) at the waterline
 		float exposure;    // 0..1 how open this water is to the swell
 		float room;        // 0..1 room for the wave train: none in a stream or pond narrower than the waves, nor where fronts meet
 		float shelter;     // 0.12..1 the shore waves' height for the open water behind them along their arrival (coves, the lee of islets)
+		float turn;        // how fast the direction turns (1/unit), the largest within the crests' forward lean (ShoreField::turn)
 		float weight;      // 0 outside the field, fading in from its border
 	};
 
@@ -412,21 +413,22 @@ namespace PBRWater
 		float2 uv;
 		[branch] if (ShoreFieldUV(absXY, uv))
 		{
-			// The cubic read only where the shore train runs (it carries the crests' shape); the open sea reads it bilinearly.
+			// The cubic read only where the shore train runs (it carries the crests' shape); where the waves are born it is a
+			// plane wave, which the bilinear read holds exactly.
 			float4 f0 = ShoreField0.SampleLevel(LinearClampSampler, uv, 0);
-			[branch] if (f0.x * Shore4.x / Math::TAU < Tune3.z)
+			[branch] if (f0.z > 0.0)
 				f0 = SampleShoreField0(uv);
 			float4 f1 = ShoreField1.SampleLevel(LinearClampSampler, uv, 0);
 			r.weight = BorderFade(uv);
 			r.travelTime = f0.x;
 			r.distance = f0.y;
-			r.along = f0.z;
+			r.age = f0.z;
 			// Each field's lag uses the frequency it was traced for (Shore4), never this frame's: those ease with the sea, and
 			// omega(t) tau would sweep the crests by tau d(omega)/dt until the frequency settled.
 			r.phaseLag = Shore4.x * f0.x;
 			// A new field (the player moved on, the waves changed period) takes over from its predecessor over a few
-			// seconds. Both are traced from the waterline, so for the same waves their travel times agree and the blend
-			// moves no crest.
+			// seconds. Both are traced in world coordinates, so for the same waves their crests agree; the predecessor's
+			// phase moves by the whole waves (Shore3.y) that make them agree at the player, so the blend sweeps none past.
 			[branch] if (Shore0.y < 1.0)
 			{
 				float2 previousUV = (absXY - Shore6.xy) * Shore6.zw;
@@ -434,21 +436,27 @@ namespace PBRWater
 					float3 previous = ShoreFieldPrevious.SampleLevel(LinearClampSampler, previousUV, 0).xyz;
 					r.travelTime = lerp(previous.x, r.travelTime, Shore0.y);
 					r.distance = lerp(previous.y, r.distance, Shore0.y);
-					r.along = lerp(previous.z, r.along, Shore0.y);
-					r.phaseLag = lerp(Shore4.y * previous.x, r.phaseLag, Shore0.y);
+					r.age = lerp(previous.z, r.age, Shore0.y);
+					r.phaseLag = lerp(Shore4.y * previous.x + Shore3.y, r.phaseLag, Shore0.y);
 					r.weight = lerp(BorderFade(previousUV), r.weight, Shore0.y);
 				}
 			}
 			// The waves travel down the travel time, at the phase speed 1 / |grad tau|.
 			float2 grad = f1.xy * MetresPerUnit;
 			r.slowness = length(grad);
-			if (r.slowness > 1e-9)
-				r.direction = -grad / r.slowness;
+			// Where fronts from two stretches of shore meet (mid-water, behind an islet) the travel time's gradient
+			// shortens to nothing and its direction flips from point to point: the crests' forward lean, the coast point
+			// and all read there flipped with it, a line of spikes through the surf. Its length is the gradient's over the
+			// least a wave can have (deep water's omega / g), so across the meeting line it shrinks to nothing instead of
+			// flipping, and -direction / wavelength stays the phase's own gradient. 1 wherever the fronts are coherent.
+			float deepSlowness = max(Shore4.x, 1e-3) / GravityMetres * MetresPerUnit;
+			r.direction = -grad / max(r.slowness, deepSlowness);
 			r.slope = f1.z;
 			r.exposure = f1.w;
-			float2 roomShelter = ShoreRoomTexture.SampleLevel(LinearClampSampler, uv, 0).xz;
+			float3 roomShelter = ShoreRoomTexture.SampleLevel(LinearClampSampler, uv, 0).xzw;
 			r.room = roomShelter.x;
 			r.shelter = roomShelter.y;
+			r.turn = roomShelter.z;
 		}
 		return r;
 	}
@@ -612,23 +620,26 @@ namespace PBRWater
 		// Breaking or surging: the Iribarren number xi = tan(beta) / sqrt(H0 / L0) of the beach the ray runs up
 		// (Battjes 1974): waves spill (xi < 0.5) and plunge on gentle beaches and surge up rock faces and cliffs (xi >
 		// 3.3) without breaking. H0 and L0 are the shore train's (its deep-water height, ShoreDeepHeight, and its own
-		// period), not the local wind sea's.
-		float breakerHeight = ShoreHeightRatio * ctx.shoreHeight * MetresPerUnit;
-		float breakerOmega = Shore4.x;
-		if (breakerHeight <= 0.0 || breakerOmega <= 1e-3) {
-			breakerHeight = ctx.deepHeight * MetresPerUnit;
-			breakerOmega = ctx.peakOmega;
+		// period) where it is the bigger sea, the local sea's where no train arrives (a shore turned from the sea), and
+		// in between a blend, so the steepness never jumps.
+		float localHeight = ctx.deepHeight * MetresPerUnit;
+		float steepness = localHeight / (Math::TAU * GravityMetres / max(ctx.peakOmega * ctx.peakOmega, 1e-4));
+		[flatten] if (Shore4.x > 1e-3)
+		{
+			float trainHeight = ShoreHeightRatio * ctx.shoreHeight * MetresPerUnit;
+			float trainSteepness = trainHeight / (Math::TAU * GravityMetres / (Shore4.x * Shore4.x));
+			steepness = lerp(steepness, trainSteepness, saturate(trainHeight / max(localHeight, 1e-3)));
 		}
-		float steepness = breakerHeight / (Math::TAU * GravityMetres / max(breakerOmega * breakerOmega, 1e-4));
 		float iribarren = ctx.shore.slope * rsqrt(max(steepness, 1e-4));
 		ctx.iribarren = iribarren;
 		ctx.beach = smoothstep(3.3, 2.0, iribarren) * ctx.shore.weight * ctx.shore.room * ctx.hasTerrain * saturate(ctx.deepHeight - 1.0) * (1.0 - river);
 
-		// Hand-over from the FFT to the shore wave train, counted in waves from the shore (Skyrim's beds fall away
-		// within a wave or two of the waterline, too close for a depth limit). Narrow water (streams, ponds) has no
-		// room for the train; there the FFT sea, fetch- and depth-limited, carries all.
-		float shoreCycles = ctx.shore.travelTime * Shore4.x / Math::TAU;
-		ctx.train = smoothstep(Tune3.z, 0.5 * Tune3.z, shoreCycles) * ctx.shore.weight * ctx.shore.room * ctx.hasTerrain;
+		// The shore wave train is born in the open sea (ShoreField) and grows in over its first wave, then runs all the way
+		// in on the FFT sea. Narrow water (streams, ponds) has no room for it; there the FFT sea, fetch- and
+		// depth-limited, carries all.
+		float ageCycles = ctx.shore.age * Shore4.x / Math::TAU;
+		// Where the fronts meet and have no direction (SampleShore) there is no train: its crests would rise and fall in place.
+		ctx.train = smoothstep(0.0, 1.0, ageCycles) * ctx.shore.weight * ctx.shore.room * ctx.hasTerrain * smoothstep(0.05, 0.3, length(ctx.shore.direction));
 
 		// Each cascade: the fetch-limited deep-water sea, shoaled over the bed (Green's law) and held to the
 		// depth-limited breaking height. Offshore the train rides on the FFT sea; in the surf its breakers take the
@@ -943,7 +954,7 @@ namespace PBRWater
 		{
 			WaveSums sea = sums;
 			ShoreTrain train = ShoreWaves(positionWS, ctx, spacing, previous, false);
-			ComposeSurf(train, positionWS, ctx, false, spacing, spacing);
+			ComposeSurf(train, positionWS, ctx, false, spacing);
 			AddShoreTrain(sums, o, train);
 			SeaFloorHold(sums, ctx, train);
 			sums.displacement = lerp(sea.displacement, sums.displacement, shoreGeometry);
@@ -1071,24 +1082,22 @@ namespace PBRWater
 			sums.dzdy += wakeSlope.y;
 		}
 		ShoreTrain train = ShoreWaves(positionWS, ctx, footprint, false, true);
-		ComposeSurf(train, positionWS, ctx, true, 0.0, footprint);
+		ComposeSurf(train, positionWS, ctx, true, 0.0);
 		AddShoreTrain(sums, o, train);
-		// The foam the breakers and the bores have built up and left on the water, where the water drawn here lies.
-		{
-			float2 foamXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy + train.displacement.xy;
-			float coverage = max(o.breakerFoam, ShoreFoamField(foamXY));
-			[branch] if (coverage > 0.0)
-			{
-				// Placed by the swash's tiny ripples, which also roughen the white water's surface.
-				float3 detail = ShoreFoamDetail(foamXY, coverage, footprint);
-				o.breakerFoam = detail.x;
-				float rough = saturate(2.0 * coverage);
-				sums.dzdx += detail.y * rough;
-				sums.dzdy += detail.z * rough;
-			}
-		}
+		float2 restXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
+		float leftFoam = ShoreFoamField(restXY + train.displacement.xy);
 		SeaFloorHold(sums, ctx, train);
 		o = FinishWaves(sums, o);
+		// The foam the breakers and the bores have built up and left on the water, where the water drawn here lies. The
+		// surf's grid holds it per area of the still water: on a tilted surface the same foam covers the larger area
+		// thinner, by the surface's cosine, so a breaker's steep face does not draw the grid's texels as streaks down it
+		// (the face's own white water is BreakerFoam's). Its lace rides on the water itself (the undisplaced position,
+		// which the footprint is measured on): read where the water lies, it would stretch down a face the same way. Up a
+		// steep face every pixel has the same undisplaced position, so the face is unrolled into it: moved along the
+		// surface's horizontal tilt by the shore wave's height, nothing on flat water, the face's full height on a wall.
+		// Without it a breaking front seen face-on read one lace value per column and drew as a flat white sheet.
+		float2 laceXY = restXY + o.normal.xy * train.displacement.z;
+		o.breakerFoam = ShoreFoamLace(max(o.breakerFoam, leftFoam * saturate(o.normal.z)), laceXY, footprint);
 		// A face about to plunge is clear water: the sea's foam is drawn off it (ShoreClearFace).
 		o.fftFoam = FftFoam(sums.foam) * (1.0 - o.clearFace);
 		return o;

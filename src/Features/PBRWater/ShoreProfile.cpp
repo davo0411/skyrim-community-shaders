@@ -108,6 +108,11 @@ namespace
 				for (auto& point : row)
 					point.forward *= scale;
 			}
+			// The stage's steepest forward motion, |d forward / d phase| after the scale: the shaders bound a wave's whole
+			// forward reach by it (ShoreWaves FoldLimit), the same for every point of the wave.
+			float stretch = 0.0f;
+			for (uint32_t i = 1; i < W; ++i)
+				stretch = std::max(stretch, std::abs(row[i].forward - row[i - 1].forward) / dx);
 			for (uint32_t i = 0; i < W; ++i) {
 				const auto& a = row[i == 0 ? 0 : i - 1];
 				const auto& b = row[i == W - 1 ? W - 1 : i + 1];
@@ -121,6 +126,7 @@ namespace
 				s1[0] = row[i].foam;
 				s1[1] = mean;
 				s1[2] = scale;
+				s1[3] = stretch;
 			}
 		}
 		return t;
@@ -151,6 +157,7 @@ namespace PBRWaterModel
 		p.dUp = lerp2(slice0, 3);
 		p.foam = lerp2(slice1, 0);
 		p.mean = lerp2(slice1, 1);
+		p.stretch = lerp2(slice1, 3);
 		return p;
 	}
 

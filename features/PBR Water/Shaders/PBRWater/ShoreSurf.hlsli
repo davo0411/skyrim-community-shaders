@@ -14,10 +14,10 @@ namespace PBRWater
 	// are therefore simulated: the shallow water equations with wetting and drying on a camera-centred grid
 	// (ShoreFoamCS lays out what the waves bring, SwashStepCS steps it, SwashOutCS packs it for the draws).
 	//
-	// The hand-over is fixed in space by the depth against the waves' height (SurfSharesAt): the simulation is given
-	// the train's waves where a mean wave has become a bore, runs free a little further in, and the drawn surface
-	// passes from the train to the simulation across that band (ComposeSurf). Past the grid the train runs to the
-	// waterline and ends there.
+	// The hand-over is one band fixed in space by the depth against the waves' height and the slope the rays run up
+	// (SurfSharesAt): from where a mean wave's bore has formed to where its tube has settled into it, the simulation
+	// is let go of the train's waves and the drawn surface passes from the train to it (ComposeSurf). Past the grid
+	// the train runs to the waterline and ends there.
 	//
 	// The sheet's edge is found per pixel: the mesh lies on the sand wherever the water can reach (DisplaceSurface),
 	// the stencil pass keeps what the water covers (AboveWaterline), and the colour pass finds the exact edge
@@ -27,16 +27,26 @@ namespace PBRWater
 	/// Water shallower than this (units, 3 mm) is the sand's wet sheen, not water.
 	static const float SwashMinDepth = 0.003 * UnitsPerMetre;
 
-	/// The hand-over in break ratios (ShoreBreakRatio: 1 where a wave of the sea's mean height breaks, growing as the
-	/// depth^-5/4 inshore of that): the simulation is held to the train's incoming waves up to x and free from y, and it
-	/// is the whole drawn surface from z. On beaches up to about 1:5 a plunger's lip has landed by a ratio of 2.
-	static const float3 SurfHandOver = float3(2.0, 3.5, 5.0);
+	/**
+	 * The break ratio (ShoreBreakRatio: 1 where a wave of the sea's mean height breaks, growing about as depth^-5/4
+	 * inshore of that) at which the mean wave's depth has fallen to `share` of the depth its bore forms at, on the
+	 * context's ray: ShoreBreakerStage's bore (stage 0.80) inverted, past the plunge and the tube's collapse (Galvin's
+	 * plunge distance and half of it again, shorter for a spiller). Share 0.5 is stage 0.90, the tube settled into the
+	 * bore. Some 1.1 to 2.7 on a 1:50 beach, 2.4 to 5.7 on a 1:5 one.
+	 */
+	float SurfBandRatio(WaveContext ctx, float share)
+	{
+		float m = clamp(ctx.shore.slope, 0.01, 0.3);
+		float plunge = max(4.0 - 9.25 * m, 2.0) * lerp(0.35, 1.0, ShoreBreakerPlunging(ShoreBreakerIribarren(ctx)));
+		float formed = max(1.0 - 1.5 * plunge * ShoreBreakerLimit * m, 0.05);
+		return pow(share * formed, -1.25);
+	}
 
 	/// How the train and the surf simulation share the water at a point.
 	struct SurfShares
 	{
 		float incoming;  // 0..1 the simulation takes the train's incoming waves here
-		float outgoing;  // 0..1 and gives up what it sends back out to sea: further out, where the train alone is the water
+		float outgoing;  // 0..1 and gives up what it sends back out to sea: where the train alone is the water
 		float drawn;     // 0..1 share of the simulation in the drawn surface
 	};
 
@@ -50,15 +60,13 @@ namespace PBRWater
 		o.drawn = 1.0;
 		[branch] if (ctx.elevation < 0.0)
 		{
+			// One band: seaward of it the simulation is held to the train (both invariants), so the two agree where the
+			// drawn surface starts passing to it; across it the simulation runs free as it takes the surface over.
 			float ratio = ShoreBreakRatio(ctx.shoreHeight * ctx.damping * MetresPerUnit, ctx.depth * MetresPerUnit);
-			o.incoming = 1.0 - smoothstep(SurfHandOver.x, SurfHandOver.y, ratio);
-			o.outgoing = 1.0 - smoothstep(1.0, SurfHandOver.x, ratio);
-			// The drawn surface passes over a wider band whose place wanders along the coast (tens of metres) and, more
-			// finely, drifts with time (metres, over tens of seconds), so the swash does not begin on one depth contour.
-			// It starts where the simulation is still held to the train's waves (they agree there) and is whole well
-			// inshore of where it runs free.
-			float wander = lerp(0.7, 1.4, ValueNoise(absXY / 2400.0 + 3.1)) * lerp(0.75, 1.3, ValueNoise(absXY / 450.0 + 0.04 * Shore2.x + 7.7));
-			o.drawn = smoothstep(0.85 * SurfHandOver.x, 1.3 * SurfHandOver.z, ratio * wander);
+			float band = smoothstep(SurfBandRatio(ctx, 1.0), SurfBandRatio(ctx, 0.5), ratio);
+			o.incoming = 1.0 - band;
+			o.outgoing = 1.0 - band;
+			o.drawn = band;
 		}
 		return o;
 	}
@@ -102,43 +110,52 @@ namespace PBRWater
 	float ShoreFoamField(float2 absXY)
 	{
 		float2 uv;
-		[branch] if (!ShoreGridUV(absXY, uv)) return 0.0;
-		return saturate(SurfSample(uv).w) * BorderFade(uv);
+		float foam = 0.0;
+		[branch] if (ShoreGridUV(absXY, uv))
+			foam = saturate(SurfSample(uv).w) * BorderFade(uv);
+		return foam;
 	}
 
 	/**
-	 * The shore's foam laid out at the pixel's scale: the grid's 17 to 34 cm cells only say how much foam there is, so
-	 * it is placed by the Jacobian of tiny ripples riding the swash (7 to 30 cm), the sea's own foam rule at that
-	 * scale: the more foam, the less compressed a ripple needs to be to carry it. Ripples shorter than the pixel's
-	 * footprint drop out and the coverage stands for them (a mip of the lace, not a fade).
-	 * @return x foam 0..1, yz the ripples' slope (units/unit) where they show
+	 * The shore's foam coverage `coverage` (0..1), broken into the lace whitewater drains into
+	 * (PBRWaterFoamLace): a share `coverage` of the water is white, in bubble rafts around open holes, at most nine
+	 * tenths of it. Two layers of the map, a 6 m tile and a 2.2 m one turned across it, hide its repeats; they slide
+	 * slowly past each other, so the lace bursts and re-forms. Where the pixel is too coarse for the rafts the coverage is
+	 * drawn as it is: the map's mips tend to its mean, and the cut eases to the coverage with them.
+	 * @param laceXY    the water's undisplaced absolute position: the lace rides on the water
+	 * @param footprint the pixel's footprint on the undisplaced water (units)
 	 */
-	float3 ShoreFoamDetail(float2 absXY, float coverage, float footprint)
+	float ShoreFoamLace(float coverage, float2 laceXY, float footprint)
 	{
-		static const float4 RippleMetres = float4(0.31, 0.19, 0.12, 0.075);
-		static const float4 RippleAngle = float4(0.4, 2.3, 4.1, 5.6);
-		static const float RippleSteepness = 0.42;
-		float3 c = 0.0;  // dDx/dx, dDy/dy, dDx/dy
-		float2 slope = 0.0;
-		float detail = 0.0;
-		[unroll] for (uint i = 0; i < 4; i++)
+		// Even a fresh bore's foam is a raft of bubbles with bursts open in it, never a sheet: full coverage leaves the
+		// map's widest holes (a tenth of the water) open, so the foam keeps its texture and its relief to be lit by.
+		coverage = min(coverage, 0.9);
+		float drawn = coverage;
+		[branch] if (coverage > 0.0)
 		{
-			float lambda = RippleMetres[i] * UnitsPerMetre;
-			float lod = smoothstep(0.5 * lambda, 0.2 * lambda, footprint);
-			float2 d = float2(cos(RippleAngle[i]), sin(RippleAngle[i]));
-			float k = Math::TAU / lambda;
-			float omega = sqrt(GravityMetres * Math::TAU / RippleMetres[i]);
-			float phase = k * dot(d, absXY) - omega * Shore2.x + 6.0 * Hash12(float2(i, 1.3));
-			float q = RippleSteepness * lod * sin(phase);
-			c -= q * float3(d.x * d.x, d.y * d.y, d.x * d.y);
-			slope -= 0.25 * q * d;
-			detail = max(detail, lod);
+			static const float Tile = 6.0 * UnitsPerMetre;  // PBRWaterFoamLace::TileMetres
+			static const float Texel = Tile / 256.0;        // PBRWaterFoamLace::Size
+			static const float Second = 0.37;               // the second layer's tile, in tiles
+			static const float Drift = 1.0 / 400.0;         // tiles a second: a whole number of tiles a day (the clock wraps daily)
+			float t = Optics0.z * Drift;                    // ClarityTime, defined further on
+			float2 uvA = laceXY / Tile + float2(t, 0.5 * t);
+			float2 uvB = mul(float2x2(0.8, -0.6, 0.6, 0.8), laceXY) / (Second * Tile) + float2(0.31 - 0.5 * t, 0.17 + t);
+			float lod = log2(max(footprint / Texel, 1.0));
+			float a = FoamLaceTexture.SampleLevel(OceanSampler, uvA, lod).x;
+			float b = FoamLaceTexture.SampleLevel(OceanSampler, uvB, lod - log2(Second)).x;
+			// 0.7 a + 0.3 b of two uniform maps, back to uniform through its distribution (a trapezoid).
+			static const float WA = 0.7, WB = 0.3;
+			float s = WA * a + WB * b;
+			float level = s < WB ? s * s / (2.0 * WA * WB) : (s < WA ? (s - 0.5 * WB) / WA : 1.0 - (1.0 - s) * (1.0 - s) / (2.0 * WA * WB));
+			// The rafts' edges: soft over 0.08 of coverage where a texel is a pixel. Each mip averages the walls and holes it
+			// merges, so its levels crowd towards the mean and a fixed cut would turn the coarse noise left in them into hard
+			// flat blobs: the cut widens by the footprint a mip spans, so the share drawn white stays the coverage.
+			float width = 0.08 * exp2(max(lod - 1.0, 0.0));
+			float lace = saturate((coverage * (1.0 + width) - level) / width);
+			// The second layer's rafts (~15 cm) blur first: by four texels a raft the lace has gone to its coverage.
+			drawn = lerp(lace, coverage, smoothstep(2.0, 4.5, lod));
 		}
-		float jacobian = (1.0 + c.x) * (1.0 + c.y) - c.z * c.z;
-		// Even the thickest white water keeps holes: at full coverage the ripples' stretched half stays clear.
-		float threshold = lerp(-0.5, 1.15, saturate(coverage));
-		float lace = (coverage > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(threshold - 0.12, threshold + 0.12, jacobian));
-		return float3(lerp(saturate(coverage), lace, detail), slope);
+		return drawn;
 	}
 
 	/// The surf simulation at a point (SampleSurf).
@@ -230,9 +247,8 @@ namespace PBRWater
 	 *   below
 	 *                the ground (the pixel is not water). For geometry the dry surface is the bed, so the mesh lies on it.
 	 * @param spacing vertex spacing of the geometry (units; 0 for shading): SampleSurf
-	 * @param scale vertex spacing or pixel footprint (units): the swash's churn shorter than it fades out
 	 */
-	void ComposeSurf(inout ShoreTrain train, float3 positionWS, WaveContext ctx, bool pixel, float spacing, float scale)
+	void ComposeSurf(inout ShoreTrain train, float3 positionWS, WaveContext ctx, bool pixel, float spacing)
 	{
 		train.rawHeight = train.displacement.z;
 		train.seaHold = 1.0;
@@ -253,9 +269,9 @@ namespace PBRWater
 				// water and what it drains is bare sand.
 				float inner = SurfInner(drawn);
 				train.seaHold = 1.0 - inner;
-				// The sea holds only below a draw-down that follows the train's troughs and wanders along the coast and in
-				// time, so between swashes the backwash bares sand under the still water instead of stopping on one line.
-				float drawDown = max(-train.rawHeight, 0.0) + 0.3 * UnitsPerMetre * ValueNoise(absXY / 700.0 + 0.05 * Shore2.x + 1.7);
+				// The sea holds only below a draw-down that follows the train's troughs, so between swashes the backwash
+				// bares sand under the still water instead of stopping on one line.
+				float drawDown = max(-train.rawHeight, 0.0);
 				float belowSea = (1.0 - smoothstep(-0.05 * UnitsPerMetre - drawDown, -drawDown, ctx.elevation)) * (inner < 0.5 ? 1.0 : 0.0);
 				drawn *= lerp(1.0, smoothstep(0.0, 2.0 * SwashMinDepth, sheet.depth), belowSea);
 				float keep = 1.0 - drawn;
@@ -280,26 +296,6 @@ namespace PBRWater
 				train.sheetSurface = sheet.surface;
 				train.sheetDepth = sheet.depth;
 				train.sheetFoam = sheet.foam * drawn;
-
-				// The swash is churned like the bore's roller (ShoreRollerChurn): the grid's 17 cm cells carry none of
-				// the small waves that run through it. Lumps of Swash1.z, as high as a share of the depth up to
-				// Swash1.x, held off the bed so the water's edge stays where the simulation puts it. Lumps shorter than
-				// the vertex spacing or pixel fade out.
-				[branch] if (sheet.depth > SwashMinDepth)
-				{
-					float SwashLumpLength = max(Swash1.z, 1.0);
-					float churnAmount = min(Swash1.y * sheet.depth, Swash1.x) * lerp(0.4, 1.0, saturate(sheet.foam)) * drawn;
-					float lumps = churnAmount * smoothstep(Math::PI, 0.5 * Math::PI, Math::TAU / SwashLumpLength * scale);
-					[branch] if (lumps > 0.0)
-					{
-						float2 q = absXY / SwashLumpLength;
-						float3 churn = ShoreRollerChurn(q, Swash1.w * Shore2.x);
-						float floorZ = sheet.surface - 0.7 * sheet.depth;
-						train.displacement.z = max(train.displacement.z + lumps * churn.x, lerp(train.displacement.z, floorZ, drawn));
-						train.previousDisplacement.z = max(train.previousDisplacement.z + lumps * ShoreRollerChurn(q, Swash1.w * Shore2.y).x, lerp(train.previousDisplacement.z, floorZ, drawn));
-						train.slope += (lumps / SwashLumpLength) * churn.yz;
-					}
-				}
 			}
 		}
 	}

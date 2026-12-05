@@ -44,12 +44,17 @@ namespace PBRWater
 	/// makes the clearest water blue.
 	static const float3 PureWaterScattering = float3(0.0010, 0.0019, 0.0045);
 
-	/// Per-channel extinction (1/unit). The vanilla shallow colour is read as the tint light picks up over the water
-	/// form's visibility distance, where 5% of the light remains. Never below pure water's own absorption, so deep
-	/// clear water stays blue-green whatever the form's colour.
-	float3 Extinction(float3 shallowColorLinear, float visibilityUnits)
+	/// Per-channel extinction (1/unit). The water form's shallow colour is read as the tint light picks up over the water
+	/// form's visibility distance, where 5% of the light remains. The engine hands the shader that colour times the
+	/// weather's water multiplier (Tune5.yzw), a per-weather, per-hour grade that is light, not water: taken back out, so
+	/// the water's absorption, and the colour of everything seen through it and glowing in it (the subsurface
+	/// scattering), stay its own at sunset and in a storm. Never below pure water's own absorption, so deep clear water
+	/// stays blue-green whatever the form's colour.
+	float3 Extinction(float3 shallowColor, float visibilityUnits)
 	{
-		float3 tint = saturate(shallowColorLinear / max(max(shallowColorLinear.r, max(shallowColorLinear.g, shallowColorLinear.b)), 1e-4));
+		float3 multiplier = Tune5.yzw;
+		float3 formColour = all(multiplier > 0.0) ? shallowColor / multiplier : shallowColor;
+		float3 tint = saturate(formColour / max(max(formColour.r, max(formColour.g, formColour.b)), 1e-4));
 		tint = max(tint, 0.02);
 		return max((log(20.0) - log(tint)) / max(visibilityUnits, 1.0), (PureWaterAbsorption + PureWaterScattering) * MetresPerUnit);
 	}

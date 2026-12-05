@@ -139,6 +139,43 @@ std::shared_ptr<PBRWaterModel::FetchField> WaterEnvironment::BakeFetch(const Wat
 			field->kilometres[d * cells + c] = sum / weights;
 		}
 	}
+
+	// The coverage is per cell, so a cell can show water (a delta, a placed water plane, a coast) yet hold no water
+	// cell. Its fetch of 0 would pull the bilinear read to a calm sea in a round patch around it. Such cells take the
+	// mean fetch of their water neighbours, growing outwards a few cells.
+	constexpr int FillPasses = 3;
+	std::vector<uint8_t> filled(coverage.water, coverage.water + cells);
+	for (int pass = 0; pass < FillPasses; ++pass) {
+		std::vector<uint8_t> next = filled;
+		for (uint32_t y = 0; y < coverage.height; ++y) {
+			for (uint32_t x = 0; x < coverage.width; ++x) {
+				const size_t c = static_cast<size_t>(y) * coverage.width + x;
+				if (filled[c])
+					continue;
+				int count = 0;
+				for (int dy = -1; dy <= 1; ++dy) {
+					for (int dx = -1; dx <= 1; ++dx) {
+						const int32_t nx = static_cast<int32_t>(x) + dx;
+						const int32_t ny = static_cast<int32_t>(y) + dy;
+						if (nx < 0 || ny < 0 || nx >= static_cast<int32_t>(coverage.width) || ny >= static_cast<int32_t>(coverage.height))
+							continue;
+						const size_t n = static_cast<size_t>(ny) * coverage.width + nx;
+						if (!filled[n])
+							continue;
+						for (uint32_t d = 0; d < FetchField::Directions; ++d)
+							field->kilometres[d * cells + c] += field->kilometres[d * cells + n];
+						++count;
+					}
+				}
+				if (count == 0)
+					continue;
+				for (uint32_t d = 0; d < FetchField::Directions; ++d)
+					field->kilometres[d * cells + c] /= static_cast<float>(count);
+				next[c] = 1;
+			}
+		}
+		filled = std::move(next);
+	}
 	return field;
 }
 
@@ -266,10 +303,11 @@ void WaterEnvironment::UpdateShore(float playerX, float playerY, const PBRWaterM
 	const float half = 0.5f * ShoreTexels * ShoreStep;
 	const bool moved = std::abs(playerX - shoreCentreX) > 0.25f * half || std::abs(playerY - shoreCentreY) > 0.25f * half;
 	const bool newData = terrain != shoreBathymetry || levels != shoreLevels;
-	// The travel times hold for the period they were traced for, the exposure for the swell's direction; a new field
+	// The travel times hold for the period, the swell direction and the birth distance they were traced for; a new field
 	// takes over smoothly.
 	auto turned = [](float a, float b, float degrees) { return std::abs(std::remainder(a - b, static_cast<float>(PBRWaterModel::TwoPi))) > degrees * std::numbers::pi_v<float> / 180.0f; };
-	const bool newWaves = shoreTraced.omega <= 0.0f || std::abs(waves.omega / shoreTraced.omega - 1.0f) > 0.08f || turned(waves.swellDirection, shoreTraced.swellDirection, 8.0f);
+	const bool newWaves = shoreTraced.omega <= 0.0f || std::abs(waves.omega / shoreTraced.omega - 1.0f) > 0.08f || turned(waves.swellDirection, shoreTraced.swellDirection, 8.0f) ||
+	                      waves.trainCycles != shoreTraced.trainCycles;
 	if (shore.load(std::memory_order_acquire) && !moved && !newData && !newWaves)
 		return;
 
@@ -298,6 +336,7 @@ void WaterEnvironment::UpdateShore(float playerX, float playerY, const PBRWaterM
 		inputs.step = ShoreStep;
 		inputs.omega = waves.omega;
 		inputs.swellDirection = waves.swellDirection;
+		inputs.trainCycles = waves.trainCycles;
 		inputs.fetch = fetchField;
 		inputs.fetchScale = fetchScale;
 		inputs.seaLevel = seaLevel;

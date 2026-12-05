@@ -56,16 +56,28 @@ static const float Infiltration = 0.001;
 /// uprush reached.
 static const float StrandedLifetime = 2.5;
 
+/// The share of the water a bore's whitewater leaves covered once its bubble plume has degassed: the surf's residual
+/// foam, rafts and streaks that the backwash and the next uprush carry about (the whitecap's stage B, Callaghan et al.
+/// 2012; a surf zone's foam lingers far longer than an open-sea whitecap's).
+static const float ResidualFoamShare = 0.35;
+/// How long the residual foam lasts (s, e-folding).
+static const float ResidualFoamLifetime = 6.0;
+
 /**
- * The open sea's foam rule (OceanAssembleCS) over the frame, on its first step: the foam fades by Foam Fade Rate and
- * grows by Foam Amount times `growth` (PBRWater::BiasedJacobian) every 1/60 s. On the sand the sheet drains it too.
+ * The surf's foam over the frame, on its first step. Grows by Foam Amount times `growth` (PBRWater::BiasedJacobian)
+ * every 1/60 s, as the open sea's (OceanAssembleCS). Fades in two stages: the fresh whitewater over ResidualFoamShare
+ * by the open sea's Foam Fade Rate (the plume degassing), what is left over ResidualFoamLifetime. With the open sea's
+ * rule alone the foam was gone ~0.4 s after each bore, so only the live swash front was ever white: a thin bright line
+ * round every shore. On the sand the sheet drains it too.
  * @param depth the water here (m)
  */
 float EvolveFoam(float foam, float growth, float depth)
 {
 	[branch] if (FoamDt <= 0.0) return foam;
 	float steps = FoamDt * 60.0;
-	foam = saturate(foam) * exp(-PBRWater::Foam1.y * steps);
+	foam = saturate(foam);
+	float residual = min(foam, ResidualFoamShare);
+	foam = (foam - residual) * exp(-PBRWater::Foam1.y * steps) + residual * exp(-FoamDt / ResidualFoamLifetime);
 	if (depth < 0.003)
 		foam *= exp(-FoamDt / StrandedLifetime);
 	return min(foam + PBRWater::Foam1.z * steps * growth, 1.0);

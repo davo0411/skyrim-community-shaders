@@ -17,8 +17,10 @@ namespace
 	constexpr float HeightUnit = 8.0f;
 	/// Size of a VHGT field: the float offset, then one signed delta per vertex (3 bytes of padding follow).
 	constexpr size_t HeightFieldSize = sizeof(float) + CellHeights;
-	/// Cells without a LAND read this far below the lowest terrain.
+	/// Cells without a LAND and more than a couple of cells from any that has one (beyond the map) read this far below the lowest terrain.
 	constexpr float MissingDepth = 8192.0f;
+	/// A gap in the LAND records up to this many vertices from known terrain takes the terrain around it (FillGaps).
+	constexpr uint32_t FillReach = 2 * QuadsPerCell;
 
 	constexpr size_t RecordHeaderSize = 24;
 	constexpr uint32_t CompressedFlag = 0x00040000;
@@ -519,6 +521,88 @@ namespace
 	}
 }
 
+namespace
+{
+	/**
+	 * Fills the heights not `known` within FillReach vertices of known ones from the terrain around them: a pull-push
+	 * pyramid of the known heights' means gives each gap the mean of its rim, then Jacobi relaxation over the filled
+	 * vertices smooths it into a membrane between them (bounded by the rim's heights). A missing cell read as a pit
+	 * 8 km deep was a square of open sea in the middle of a beach, and the shore waves rose out of it.
+	 */
+	void FillGaps(std::vector<float>& heights, const std::vector<uint8_t>& known, uint32_t w, uint32_t h)
+	{
+		struct Level
+		{
+			uint32_t w = 0, h = 0;
+			std::vector<float> sum, weight;
+		};
+		// Level 0 is `heights` itself, weighted by `known`.
+		std::vector<Level> pyramid;
+		uint32_t fw = w, fh = h;
+		for (uint32_t span = 2; span <= FillReach; span *= 2) {
+			Level coarse{ (fw + 1) / 2, (fh + 1) / 2, {}, {} };
+			coarse.sum.assign(static_cast<size_t>(coarse.w) * coarse.h, 0.0f);
+			coarse.weight.assign(coarse.sum.size(), 0.0f);
+			for (uint32_t y = 0; y < fh; ++y) {
+				for (uint32_t x = 0; x < fw; ++x) {
+					const size_t i = static_cast<size_t>(y) * fw + x;
+					const size_t j = static_cast<size_t>(y / 2) * coarse.w + x / 2;
+					if (pyramid.empty()) {
+						if (known[i]) {
+							coarse.sum[j] += heights[i];
+							coarse.weight[j] += 1.0f;
+						}
+					} else {
+						coarse.sum[j] += pyramid.back().sum[i];
+						coarse.weight[j] += pyramid.back().weight[i];
+					}
+				}
+			}
+			fw = coarse.w;
+			fh = coarse.h;
+			pyramid.push_back(std::move(coarse));
+		}
+		// Down again: a level's empty texel takes its parent's mean.
+		for (size_t l = pyramid.size(); l-- > 1;) {
+			Level& fine = pyramid[l - 1];
+			const Level& coarse = pyramid[l];
+			for (uint32_t y = 0; y < fine.h; ++y) {
+				for (uint32_t x = 0; x < fine.w; ++x) {
+					const size_t i = static_cast<size_t>(y) * fine.w + x;
+					const size_t j = static_cast<size_t>(y / 2) * coarse.w + x / 2;
+					if (fine.weight[i] <= 0.0f && coarse.weight[j] > 0.0f) {
+						fine.sum[i] = coarse.sum[j] / coarse.weight[j];
+						fine.weight[i] = 1.0f;
+					}
+				}
+			}
+		}
+		std::vector<uint32_t> filled;
+		if (pyramid.empty())
+			return;
+		const Level& first = pyramid.front();
+		for (uint32_t y = 0; y < h; ++y) {
+			for (uint32_t x = 0; x < w; ++x) {
+				const size_t i = static_cast<size_t>(y) * w + x;
+				const size_t j = static_cast<size_t>(y / 2) * first.w + x / 2;
+				if (!known[i] && first.weight[j] > 0.0f) {
+					heights[i] = first.sum[j] / first.weight[j];
+					filled.push_back(static_cast<uint32_t>(i));
+				}
+			}
+		}
+		// The pyramid's blocks step; relaxed over about a cell they become a smooth membrane.
+		for (int iteration = 0; iteration < 48; ++iteration) {
+			for (const uint32_t i : filled) {
+				const uint32_t x = i % w, y = i / w;
+				const float l = heights[x > 0 ? i - 1 : i], r = heights[x + 1 < w ? i + 1 : i];
+				const float d = heights[y > 0 ? i - w : i], u = heights[y + 1 < h ? i + w : i];
+				heights[i] = 0.25f * (l + r + d + u);
+			}
+		}
+	}
+}
+
 namespace PBRWaterLand
 {
 	std::shared_ptr<PBRWaterModel::Bathymetry> Load(const Request& request, std::stop_token stop)
@@ -553,12 +637,17 @@ namespace PBRWaterLand
 		grid->minZ = lowest - MissingDepth;
 		grid->maxZ = highest;
 		grid->heights.assign(static_cast<size_t>(grid->width) * grid->height, grid->minZ);
+		std::vector<uint8_t> known(grid->heights.size(), 0);
 		for (const auto& [key, heights] : cells) {
 			const uint32_t originX = static_cast<uint32_t>(CellKey::X(key) - minX) * QuadsPerCell;
 			const uint32_t originY = static_cast<uint32_t>(CellKey::Y(key) - minY) * QuadsPerCell;
-			for (uint32_t y = 0; y < CellVertices; ++y)
-				std::copy_n(&heights[y * CellVertices], CellVertices, &grid->heights[static_cast<size_t>(originY + y) * grid->width + originX]);
+			for (uint32_t y = 0; y < CellVertices; ++y) {
+				const size_t row = static_cast<size_t>(originY + y) * grid->width + originX;
+				std::copy_n(&heights[y * CellVertices], CellVertices, &grid->heights[row]);
+				std::fill_n(&known[row], CellVertices, static_cast<uint8_t>(1));
+			}
 		}
+		FillGaps(grid->heights, known, grid->width, grid->height);
 		grid->BuildBlockMinima();
 		return grid;
 	}

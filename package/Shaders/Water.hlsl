@@ -2354,26 +2354,19 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(diffuseOutput.refractionColor) * pbrTransmittance * pbrBottomLight +
 														   pbrBodyLinear * (1.0 - pbrTransmittance));
 	// A breaker's lip is a thin sheet of water over the air in its tube: the refraction shows the bed far behind it, which
-	// drew the lip as deep, dark water. Through the lip is the wave's own lit face across the tube; the water crossed is
-	// the lip's thickness (about a tenth of the wave's height).
+	// drew the lip as deep, dark water. Through the lip is the wave's own face across the tube, water of the same body
+	// colour under the same light; the lip adds its own scattering over its thickness, and the sun's glow through it is
+	// the subsurface term's (below, thinnest at the lip).
 	float pbrLip = saturate(pbrSurface.curl);
 	[branch] if (pbrLip > 0.0)
-	{
-		float3 pbrLipLight = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * saturate(SunDir.z) +
-		                     ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
-		float pbrLipThickness = clamp(0.1 * pbrSurface.crest, 0.05 * PBRWater::UnitsPerMetre, 0.5 * PBRWater::UnitsPerMetre);
-		float3 pbrLipTransmittance = exp(-pbrOptics.extinction * pbrLipThickness);
-		float3 pbrFaceBehind = float3(0.10, 0.24, 0.24) * pbrLipLight;
-		float3 pbrLipColor = ColorManagement::LinearToScene(pbrFaceBehind * pbrLipTransmittance + pbrBodyLinear * (1.0 - pbrLipTransmittance));
-		pbrTransmitted = lerp(pbrTransmitted, pbrLipColor, pbrLip);
-	}
+		pbrTransmitted = lerp(pbrTransmitted, ColorManagement::LinearToScene(pbrBodyLinear), pbrLip);
 
 	// Subsurface scattering: sunlight transmitted through the water the same way everywhere, coloured by the water it crosses.
 	// Enable Subsurface Scattering off: Light0.y is 0 and none of it is evaluated.
 	[branch] if (PBRWater::Light0.y > 0.0)
 	{
-		float3 pbrSunLight, pbrSkyLight;
-		ShadowSampling::ExtractLighting(1.0.xxx, input.WPosition.xyz, pbrSunLight, pbrSkyLight);
+		// The sun's own colour, as the other PBR terms take it (splitting white light against the ambient gives its complement).
+		float3 pbrSunLight = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting());
 		// A curling lip is thinner than any crest: it glows the most.
 		float pbrCrestThickness = lerp(max(PBRWater::Optics0.w * 0.6, 0.4 * PBRWater::UnitsPerMetre), 0.15 * PBRWater::UnitsPerMetre, pbrLip);
 		// Through the water's real thickness towards the sun where the heightfield reaches, but never less than the

@@ -91,8 +91,9 @@ static const float SwashWall = 1000.0;
 	// Each wave comes in a little turned of its own (its crests bend with the bed and the swell's spread), so neighbouring
 	// uprushes cross on the beach.
 	float2 coast = PBRWater::CoastPoint(absXY, ctx.shore);
-	float cycles = PBRWater::ShorePhase(ctx.shore, coast, PBRWater::Shore2.x) / Math::TAU;
-	float turn = 0.35 * (frac(sin(floor(cycles) * 12.9898 + dot(floor(coast / 2048.0), float2(4.1, 7.3))) * 43758.5453) - 0.5);
+	float whole;
+	float cycles = PBRWater::ShoreCycles(ctx.shore, coast, PBRWater::Shore2.x, whole);
+	float turn = 0.35 * (frac(sin((whole + floor(cycles)) * 12.9898 + dot(floor(coast / 2048.0), float2(4.1, 7.3))) * 43758.5453) - 0.5);
 	float2 travel = float2(dir.x * cos(turn) - dir.y * sin(turn), dir.x * sin(turn) + dir.y * cos(turn));
 
 	// A non-finite value would spread over the grid: zeroed.

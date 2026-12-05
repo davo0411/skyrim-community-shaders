@@ -69,21 +69,14 @@ struct PBRWater : Feature
 		float FetchScale = 15.0f;  ///< Skyrim's distances are compressed: upwind open water counts this many times over
 
 		// Shore
-		bool EnableShoreWaves = true;      ///< waves shoal, break and run up beaches
-		bool WetShores = true;             ///< the swash wets the sand and whatever it reaches (Wetness Effects)
-		int SurfQuality = 1;               ///< the surf and swash simulation: 0 off (the train runs to the waterline), 1 low (34 cm cells), 2 high (17 cm)
-		float ShoreShortestPeriod = 2.5f;  ///< s: the periods within which the shore train follows the sea
-		float ShoreLongestPeriod = 3.5f;
-		float ShoreTrainCycles = 7.0f;    ///< how many waves out from the shore the train reaches
+		bool EnableShoreWaves = true;     ///< waves shoal, break and run up beaches
+		bool WetShores = true;            ///< the swash wets the sand and whatever it reaches (Wetness Effects)
+		int SurfQuality = 1;              ///< the surf and swash simulation: 0 off (the train runs to the waterline), 1 low (34 cm cells), 2 high (17 cm)
+		float ShoreTrainCycles = 7.0f;    ///< how many deep-water wavelengths from the shore the shore waves are born at the least
 		float ShoreWaveVariation = 1.0f;  ///< how much one wave's height varies from the next (0 all alike, 1 as random waves do)
 		float ShoreCrestWobble = 0.35f;   ///< how far the crests bend and drift along the coast (waves)
-		float ShoreBoreWhelps = 0.6f;     ///< height of the trailing crests (whelps) of weak bores, relative to the bore
 		float ShoreCurl = 1.0f;           ///< how far plunging breakers curl over (0: lip only)
 		float SwashLinger = 2.0f;         ///< backwash duration over the uprush's
-		float SwashChurnHeight = 0.05f;   ///< m: the tallest the swash's churning lumps stand
-		float SwashChurnDepth = 0.35f;    ///< the lumps' height as a share of the water's depth
-		float SwashChurnSize = 0.35f;     ///< m: the lumps' size
-		float SwashChurnSpeed = 1.7f;     ///< how fast the lumps boil, relative to the waves' clock
 
 		// Surface and light
 		bool EnableWaveShadows = true;         ///< the waves shade the water behind them from the sun (the heightfield pass and its per-pixel march)
@@ -253,18 +246,17 @@ struct PBRWater : Feature
 		float4 ShoreMap;                              // xy shore field corner (absolute units), zw 1 / extent (units)
 		float4 Swash0;                                // xy swash grid corner (absolute units), z 1 / extent, w enabled
 		float4 Shore2;                                // x wave clock (rad, wrapped), y the clock last frame, z unused, w peak period Tp (s; > 0: the clock is set)
-		float4 Shore3;                                // x swash linger, y undular bore whelps strength, z breaker curl, w deep-water wavelength L0 (units)
+		float4 Shore3;                                // x swash linger, y unused, z breaker curl, w deep-water wavelength L0 (units)
 		float4 Shore4;                                // x angular frequency the current shore field was traced for (rad/s), y the previous field's, zw unused
 		float4 Shore6;                                // xy previous shore field corner (absolute units), zw 1 / its extent (units)
 		float4 Grid0;                                 // xy loaded cell grid min corner, zw max corner (absolute units); z <= x: none
 		float4 Noise0;                                // xy surface noise grid corner (absolute units), z 1 / extent (units), w baked this frame
 		float4 Tune3;                                 // x ripple horizontal displacement, y its clamp (texels), z shore train reach (waves), w unused
 		float4 Tune4;                                 // x shore wave height variation, y mean crest length (deep wavelengths), z detail normal strength calm, w gale
-		float4 Tune5;                                 // x point light emitter radius (units), yzw unused
+		float4 Tune5;                                 // x point light emitter radius (units), yzw the weather's water multiplier (engine colour scale)
 		float4 Foam2;                                 // xy shore foam grid corner (absolute units), z 1 / extent, w enabled
 		float4 SunMap0;                               // xy wave heightfield centre (absolute units), z 1 / extent, w drawn this frame
 		float4 SunMap1;                               // x its reference level (absolute z), y height range either side (units), zw unused
-		float4 Swash1;                                // swash churn: x tallest lump (units), y share of the depth, z lump size (units), w boil speed
 		float4 Proj0;                                 // a projected grid's draw: x columns, y its level (absolute z), z cells listed, w its first vertex
 		float4 Proj1;                                 // the cells (SeaLevels): xy first cell, zw cells across
 		float4 Proj2;                                 // the first grid's rectangle (NDC x from, to, y from, to) its density (GridDensity) is over
@@ -568,7 +560,7 @@ private:
 	uint32_t frameDataFrame = UINT32_MAX;
 
 	std::unique_ptr<Texture2D> fetchTexture;
-	std::unique_ptr<Texture2D> noiseTexture;                 ///< t126: this frame's surface noise around the camera (SurfaceNoiseCS)
+	std::unique_ptr<Texture2D> noiseTexture;  ///< t126: this frame's surface noise around the camera (SurfaceNoiseCS)
 	winrt::com_ptr<ID3D11ComputeShader> noiseCS;
 	uint32_t uploadedFetchGeneration = UINT32_MAX;
 	std::shared_ptr<const PBRWaterModel::FetchField> uploadedFetch;
@@ -582,6 +574,7 @@ private:
 	};
 	std::unordered_map<const void*, SourceTrack> lastSources;                           ///< main thread: ripple source motion relative to the water
 	std::atomic<std::shared_ptr<const std::vector<PBRWaterWake::Source>>> wakeSources;  ///< main thread -> render thread: this frame's wakes
+	winrt::com_ptr<ID3D11ShaderResourceView> foamLace;                                  ///< the shore foam's lace (t95, PBRWater/FoamLace.h)
 	winrt::com_ptr<ID3D11ShaderResourceView> kelvinPattern;                             ///< the Kelvin wake pattern (t91)
 
 	// The water around the camera under the surface (UnderwaterVolume.hlsl), in place of the game's underwater fog.
@@ -669,6 +662,7 @@ private:
 	std::shared_ptr<const PBRWaterModel::ShoreField> currentShore;   ///< the shore field the waves follow
 	std::shared_ptr<const PBRWaterModel::ShoreField> previousShore;  ///< the one it is taking over from
 	float shoreBlend = 1.0f;                                         ///< 0..1 from previousShore's travel times to currentShore's
+	float shorePhaseOffset = 0.0f;                                   ///< whole waves (rad) added to previousShore's phase so both agree at the player
 	std::array<float, 21> shoreSignature{};                          ///< the settings the shore train's timing follows (ShoreSignature)
 	bool hasShoreSignature = false;
 	float shoreResetDelay = -1.0f;                  ///< s until the shore train resets after a settings change (< 0: none pending)

@@ -604,7 +604,6 @@ namespace PBRWaterModel
 		p.setVariation = tuning.setVariation;
 		p.crestLength = tuning.crestLength;
 		p.crestWobble = tuning.crestWobble;
-		p.whelps = tuning.whelps;
 		// The shore train carries the open sea's swell and wind sea.
 		p.swellHeight = spectrum.swellHeight;
 		p.windSeaHeight = spectrum.windSeaHeight;
@@ -614,8 +613,8 @@ namespace PBRWaterModel
 		const float peak = swell ? spectrum.swellPeak : spectrum.peakOmega;
 		// Skyrim's coast is compressed as its distances are (FetchScale): a bay a few hundred metres across holds the coast of
 		// a real one kilometres across. Waves of the open sea's period would be as long as the beach is deep, one crest at a
-		// time, so its shores get waves of the short periods that fit a train of them on these beds.
-		const float targetOmega = std::clamp(peak, static_cast<float>(TwoPi / tuning.longestPeriod), static_cast<float>(TwoPi / tuning.shortestPeriod));
+		// time, and their surf similarity would make most shores surge; its shores get the periods that fit a train of them.
+		const float targetOmega = std::clamp(peak, static_cast<float>(TwoPi / ShoreLongestPeriod), static_cast<float>(TwoPi / ShoreShortestPeriod));
 		const float targetSwellDirection = std::atan2(spectrum.swellDirY, spectrum.swellDirX);
 
 		if (previous && previous->omega > 0.0f) {
@@ -1031,61 +1030,28 @@ namespace PBRWaterModel
 			return t.iribarren * (1.0f - ShoreWindPlunge * ShoreOnshoreWind(t, dirX, dirY));
 		}
 
-		/// The phase of a wave's crest at stage `stage`: it moves to the front of the wave as it shoals and runs ahead into the
-		/// bore's front (0.16) as it breaks. Mirrors PBRWater::ShoreCrestPhase and Evaluate in ShoreProfile.cpp.
-		float ShoreCrestPhase(float stage)
-		{
-			return 0.5f - 0.18f * Smoothstep(0.0f, 0.5f, stage) - 0.16f * Smoothstep(0.50f, 0.72f, stage);
-		}
-
-		/// The height (m) of the first whelp behind a wave's front: a weak bore (Froude number below 1.3) or the lee of a bar.
-		/// Mirrors PBRWater::ShoreWhelpAmplitude.
-		float ShoreWhelpAmplitude(const ShoreParams& p, float height, float stage, float depthA, float crestDepth)
-		{
-			const float froude = 0.58f * height / depthA;
-			const float weakBore = (1.0f - Smoothstep(0.25f, 0.5f, froude)) * Smoothstep(0.7f, 0.85f, stage);
-			const float barLee = Smoothstep(1.0f, 1.6f, depthA / crestDepth) * Smoothstep(0.25f, 0.4f, stage);
-			return p.whelps * std::max(weakBore, barLee) * 0.3f * height;
-		}
-
-		/// The whelps' height above the wave's profile and its rate of change with the phase. Mirrors PBRWater::ShoreWhelps.
-		std::array<float, 2> ShoreWhelps(float x, float stage, float amplitude, float lambda, float spacing)
-		{
-			const float anchor = ShoreCrestPhase(stage);
-			if (amplitude <= 0.0f || x <= anchor)
-				return { 0.0f, 0.0f };
-			const float c = lambda / spacing;
-			const float s = (x - anchor) * c;
-			const float e = std::exp(-s / 2.2f);
-			const float t = std::clamp((x - 0.75f) / 0.22f, 0.0f, 1.0f);
-			const float tail = 1.0f - t * t * (3.0f - 2.0f * t);
-			const float dTail = -6.0f * t * (1.0f - t) / 0.22f;
-			const float b = 0.5f - 0.5f * std::cos(static_cast<float>(TwoPi) * s);
-			const float dB = static_cast<float>(Pi) * c * std::sin(static_cast<float>(TwoPi) * s);
-			return { amplitude * e * tail * b, amplitude * e * (dTail * b + tail * dB - c / 2.2f * tail * b) };
-		}
-
 		/**
 		 * Displacement (units) and velocity (units/s) of the shore wave trains at (x, y), times the hand-over weight.
 		 * Mirrors PBRWater::ShoreWaveAt, AddShoreWaves and ShoreWaves in PBRWater.hlsli at full resolution (scale 0): each
 		 * wave's height and stage from the depth under its own crest, its shape from the profile table (uncurled: the curl
 		 * is the shaders' alone). The velocity is the displacement's rate of change as the wave passes.
 		 */
-		WaveSnapshot::Displacement ShoreTrain(const ShoreParams& p, const ShoreField& field, const ShoreTrainContext& t, const ShoreField::Sample& ray, const Bathymetry& bed, float x, float y)
+		WaveSnapshot::Displacement ShoreTrain(const ShoreParams& p, const ShoreField& field, const ShoreTrainContext& t, const ShoreField::Sample& ray, float x, float y)
 		{
 			const float tracedOmega = field.omega;
 			WaveSnapshot::Displacement out;
 			const float slowness = std::sqrt(ray.slownessX * ray.slownessX + ray.slownessY * ray.slownessY);
 			if (slowness <= 1e-9f || t.deepHeight <= 0.0f)
 				return out;
-			const float dirX = -ray.slownessX / slowness;
-			const float dirY = -ray.slownessY / slowness;
+			// Shorter than a unit where fronts meet, as PBRWater::SampleShore.
+			const float dirX = -ray.slownessX / std::max(slowness, std::max(tracedOmega, 1e-3f) / G);
+			const float dirY = -ray.slownessY / std::max(slowness, std::max(tracedOmega, 1e-3f) / G);
 			const float coastX = x + dirX * ray.distance;
 			const float coastY = y + dirY * ray.distance;
 			const float units = static_cast<float>(UnitsPerMetre);
-			const double mainCycles = (p.phase + static_cast<double>(ray.phaseLag)) / TwoPi + static_cast<double>(ray.along);
+			const double mainCycles = (p.phase + static_cast<double>(ray.phaseLag)) / TwoPi;
 
-			// The sea's dominant waves: one train, whose higher harmonics are the whelps behind a weak bore's front.
+			// The sea's dominant waves: one train.
 			{
 				const float omega = std::max(tracedOmega, 1e-3f);
 				const double cycles = mainCycles + static_cast<double>(ShoreWobble(p, coastX, coastY, static_cast<float>(p.phase), 0));
@@ -1106,25 +1072,14 @@ namespace PBRWaterModel
 				const float height = ShoreBoreHeight(std::min(std::min(shoaled, limit), ShoreSteepestWave * wavelength), stage, shoaled / limit, ray.slope, breakerIndex, crestDepth);
 				const auto shape = GetShoreProfile().At(phase, stage);
 
-				// The whelps trail the front (or, before the wave breaks, the crest): see PBRWater::ShoreWaveAt.
-				float whelpUp = 0.0f, whelpDUp = 0.0f;
-				if (p.whelps > 0.0f && stage > 0.25f) {
-					const float anchor = ShoreCrestPhase(stage);
-					const float anchorX = x + dirX * (phase - anchor) * wavelength * units;
-					const float anchorY = y + dirY * (phase - anchor) * wavelength * units;
-					const float anchorDepth = std::max((t.waterZ - (bed.Contains(anchorX, anchorY) ? bed.Sample(anchorX, anchorY) : -1.0e9f)) / units, 0.05f);
-					const float amplitude = ShoreWhelpAmplitude(p, height, stage, anchorDepth, crestDepth);
-					const float spacing = std::clamp(8.0f * anchorDepth, wavelength / 24.0f, wavelength / 2.5f);  // m
-					const auto whelps = ShoreWhelps(phase, stage, amplitude, wavelength, spacing);
-					whelpUp = whelps[0];
-					whelpDUp = whelps[1];
-				}
-
-				// Held so the surface never folds over itself (FoldLimit of the distance along the travel). Mirrors
-				// ShoreWaves.hlsli ShoreWaveShape (exact sampling: the profile's own stretch).
+				// Held so the surface never folds over itself (FoldLimit of the distance along the travel), by the stage's
+				// steepest stretch: one reach for the whole wave. Mirrors ShoreWaves.hlsli ShoreWaveShape.
 				constexpr float FoldLimit = 0.6f;
 				float forward = std::min(wavelength, ShoreForwardHeights * height);
-				forward *= std::min(1.0f, FoldLimit / std::max(std::abs(shape.dForward) * forward / std::max(wavelength, 1e-3f), 1e-4f));
+				forward *= std::min(1.0f, FoldLimit / std::max(shape.stretch * forward / std::max(wavelength, 1e-3f), 1e-4f));
+				// Across the travel: held under half the inverse of the direction's turn (ShoreField::turn, per unit).
+				const float turnLean = 2.0f * forward * ray.turn * static_cast<float>(UnitsPerMetre);
+				forward /= std::sqrt(1.0f + turnLean * turnLean);
 				const float localDepth = std::max(t.depth, 0.05f);
 				const float localShoaled = deep * ShoalingCoefficient(omega, localDepth);
 				const float localLimit = ShoreBreakerLimit * localDepth;
@@ -1135,10 +1090,10 @@ namespace PBRWaterModel
 				const float scale = units * t.weight;
 				out.dx += dirX * shape.forward * forward * scale;
 				out.dy += dirY * shape.forward * forward * scale;
-				out.dz += (shape.up * height + whelpUp - meanLevel) * scale;
+				out.dz += (shape.up * height - meanLevel) * scale;
 				out.vx += dirX * shape.dForward * forward * rate * scale;
 				out.vy += dirY * shape.dForward * forward * rate * scale;
-				out.vz += (shape.dUp * height + whelpDUp) * rate * scale;
+				out.vz += shape.dUp * height * rate * scale;
 			}
 			return out;
 		}
@@ -1148,14 +1103,14 @@ namespace PBRWaterModel
 	{
 		ShoreField::Sample sample = shoreField ? shoreField->At(x, y) : ShoreField::Sample{};
 		// As PBRWater::SampleShore: a new map takes over from its predecessor's travel times, each field's lag at the
-		// frequency it was traced for.
+		// frequency it was traced for, the predecessor's moved by the whole waves that make both agree at the player.
 		if (shoreField && shorePrevious && shoreBlend < 1.0f) {
 			const auto previous = shorePrevious->At(x, y);
 			if (previous.weight > 0.0f) {
 				sample.travelTime = previous.travelTime + (sample.travelTime - previous.travelTime) * shoreBlend;
-				sample.phaseLag = previous.phaseLag + (sample.phaseLag - previous.phaseLag) * shoreBlend;
+				sample.phaseLag = previous.phaseLag + shorePhaseOffset + (sample.phaseLag - previous.phaseLag - shorePhaseOffset) * shoreBlend;
 				sample.distance = previous.distance + (sample.distance - previous.distance) * shoreBlend;
-				sample.along = previous.along + (sample.along - previous.along) * shoreBlend;
+				sample.age = previous.age + (sample.age - previous.age) * shoreBlend;
 				sample.weight = previous.weight + (sample.weight - previous.weight) * shoreBlend;
 			}
 		}
@@ -1217,13 +1172,19 @@ namespace PBRWaterModel
 				weight *= breaking;
 		}
 
-		// The shore wave train (PBRWater::BuildWaveContext and ShoreWaves): it reaches trainCycles waves out from the
-		// shore and rides on the FFT sea; in the surf (ShoreSurfShare) the cascades carrying the same waves fade out as its
+		// The shore wave train (PBRWater::BuildWaveContext and ShoreWaves): born in the open sea (ShoreField), it grows in
+		// over its first wave and rides on the FFT sea; in the surf (ShoreSurfShare) the cascades carrying the same waves fade out as its
 		// breakers come in, so the energy stays about the same and the short chop stays on top.
 		if (shore.enabled && shoreField && ctx.hasTerrain && ocean) {
 			const auto ray = ShoreAt(fx, fy);
-			const float cycles = ray.travelTime * shoreField->omega / static_cast<float>(TwoPi);
-			const float weight = Smoothstep(shore.trainCycles, 0.5f * shore.trainCycles, cycles) * ray.weight * ray.room;
+			const float ageCycles = ray.age * shoreField->omega / static_cast<float>(TwoPi);
+			// The direction as PBRWater::SampleShore: shorter than a unit where fronts meet, where the train fades out.
+			const float slowness = std::sqrt(ray.slownessX * ray.slownessX + ray.slownessY * ray.slownessY);
+			const float deepSlowness = std::max(shoreField->omega, 1e-3f) / G;
+			const float dirX = slowness > 1e-9f ? -ray.slownessX / std::max(slowness, deepSlowness) : std::cos(windDirection);
+			const float dirY = slowness > 1e-9f ? -ray.slownessY / std::max(slowness, deepSlowness) : std::sin(windDirection);
+			const float coherence = std::sqrt(dirX * dirX + dirY * dirY);
+			const float weight = Smoothstep(0.0f, 1.0f, ageCycles) * ray.weight * ray.room * Smoothstep(0.05f, 0.3f, coherence);
 			if (weight > 0.0f) {
 				ShoreTrainContext& t = ctx.train;
 				t.weight = weight;
@@ -1232,23 +1193,21 @@ namespace PBRWaterModel
 				// grow (as PBRWater::BuildWaveContext).
 				// Each only onto the shores it travels towards, and no more than the open water behind lets through (as
 				// PBRWater::BuildWaveContext).
-				const float slowness = std::sqrt(ray.slownessX * ray.slownessX + ray.slownessY * ray.slownessY);
-				const float dirX = slowness > 1e-9f ? -ray.slownessX / slowness : std::cos(windDirection);
-				const float dirY = slowness > 1e-9f ? -ray.slownessY / slowness : std::sin(windDirection);
 				const float swell = shore.swellHeight * ray.exposure * Smoothstep(-0.3f, 0.5f, std::cos(shore.swellDirection) * dirX + std::sin(shore.swellDirection) * dirY);
 				const float wind = shore.windSeaHeight * ctx.fetchRatio * Smoothstep(-0.3f, 0.5f, std::cos(windDirection) * dirX + std::sin(windDirection) * dirY);
 				t.deepHeight = std::sqrt(swell * swell + wind * wind) * ray.shelter * static_cast<float>(MetresPerUnit);
 				t.waterZ = waterZ;
 				// Breaking or surging: the Iribarren number tan(beta) / sqrt(H0 / L0) of the waves that break here (Battjes
-				// 1974), the shore train's own height and period, as ctx.beach in the shader.
+				// 1974), the shore train's own height and period where it is the bigger sea, the local sea's where no train
+				// arrives, blended in between (as ctx.beach in the shader).
 				const float deepHeight = 4.0f * std::sqrt(deepVariance) * static_cast<float>(UnitsPerMetre);
-				float breakerHeight = ShoreHeightRatio * t.deepHeight;
-				float breakerOmega = shoreField->omega;
-				if (breakerHeight <= 0.0f || breakerOmega <= 1e-3f) {
-					breakerHeight = deepHeight * static_cast<float>(MetresPerUnit);
-					breakerOmega = peakOmega;
+				const float localHeight = deepHeight * static_cast<float>(MetresPerUnit);
+				float steepness = localHeight / (static_cast<float>(TwoPi) * G / std::max(peakOmega * peakOmega, 1e-4f));
+				if (const float omega = shoreField->omega; omega > 1e-3f) {
+					const float trainHeight = ShoreHeightRatio * t.deepHeight;
+					const float trainSteepness = trainHeight / (static_cast<float>(TwoPi) * G / (omega * omega));
+					steepness += (trainSteepness - steepness) * std::clamp(trainHeight / std::max(localHeight, 1e-3f), 0.0f, 1.0f);
 				}
-				const float steepness = breakerHeight / (static_cast<float>(TwoPi) * G / std::max(breakerOmega * breakerOmega, 1e-4f));
 				const float iribarren = ray.slope / std::sqrt(std::max(steepness, 1e-4f));
 				t.iribarren = iribarren;
 				// The wind that makes the waves spill and break early (onshore) or plunge and break late (offshore), as
@@ -1289,7 +1248,7 @@ namespace PBRWaterModel
 		}
 		if (ctx.train.weight > 0.0f && shoreField && bathymetry) {
 			// The phase varies over a hull: travel times and directions are read at each point, the amplitude is the context's.
-			const Displacement train = ShoreTrain(shore, *shoreField, ctx.train, ShoreAt(static_cast<float>(x), static_cast<float>(y)), *bathymetry, static_cast<float>(x), static_cast<float>(y));
+			const Displacement train = ShoreTrain(shore, *shoreField, ctx.train, ShoreAt(static_cast<float>(x), static_cast<float>(y)), static_cast<float>(x), static_cast<float>(y));
 			out.dx += train.dx;
 			out.dy += train.dy;
 			out.dz += train.dz;
